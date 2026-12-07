@@ -3,8 +3,6 @@ package org.punkrecordz.totem.io.memory
 import org.punkrecordz.totem.io.allocateUninitialized
 import java.lang.foreign.Arena
 import java.lang.foreign.MemorySegment
-import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.concurrent.atomic.AtomicInteger
 
 class OffHeapScratchBuffer(initialCapacity: Long = 16L * 1024L * 1024L) {
 
@@ -53,7 +51,6 @@ class OffHeapScratchBuffer(initialCapacity: Long = 16L * 1024L * 1024L) {
     companion object {
 
         private const val MAX_RETAINED_BYTES: Long = 64L * 1024L * 1024L
-        private const val MAX_POOLED_BUFFERS: Int = 16
 
         private val serializationBuffers: ThreadLocal<OffHeapScratchBuffer> = ThreadLocal.withInitial {
             OffHeapScratchBuffer(4L * 1024L * 1024L)
@@ -63,39 +60,9 @@ class OffHeapScratchBuffer(initialCapacity: Long = 16L * 1024L * 1024L) {
             OffHeapScratchBuffer(16L * 1024L * 1024L)
         }
 
-        private val compressionBufferPool: ConcurrentLinkedQueue<OffHeapScratchBuffer> = ConcurrentLinkedQueue()
-        private val pooledBufferCount: AtomicInteger = AtomicInteger(0)
-
         fun getSerializationBuffer(): OffHeapScratchBuffer = serializationBuffers.get()
 
         fun getCompressionBuffer(): OffHeapScratchBuffer = compressionBuffers.get()
-
-        fun borrowCompressionBuffer(): OffHeapScratchBuffer {
-            val recycled = compressionBufferPool.poll()
-            if (recycled != null) {
-                pooledBufferCount.decrementAndGet()
-                return recycled
-            }
-
-            return OffHeapScratchBuffer(16L * 1024L * 1024L)
-        }
-
-        fun releaseCompressionBuffer(buffer: OffHeapScratchBuffer) {
-            if (buffer.currentSegment.byteSize() > MAX_RETAINED_BYTES) {
-                return
-            }
-
-            while (true) {
-                val current = pooledBufferCount.get()
-                if (current >= MAX_POOLED_BUFFERS) {
-                    return
-                }
-                if (pooledBufferCount.compareAndSet(current, current + 1)) {
-                    compressionBufferPool.offer(buffer)
-                    return
-                }
-            }
-        }
 
     }
 
