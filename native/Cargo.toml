@@ -8,7 +8,7 @@ name = "totem_sys"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-libdeflate-sys = "1.26.1"
+libdeflate-sys = "=1.26.1"
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
 rayon = "1.12"
 
