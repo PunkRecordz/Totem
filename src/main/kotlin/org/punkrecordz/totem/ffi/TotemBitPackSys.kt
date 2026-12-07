@@ -1,38 +1,8 @@
 package org.punkrecordz.totem.ffi
 
-import java.lang.foreign.FunctionDescriptor
 import java.lang.foreign.MemorySegment
-import java.lang.foreign.ValueLayout
-import java.lang.invoke.MethodHandle
 
 object TotemBitPackSys {
-
-    private val bitPackDescriptor: FunctionDescriptor = FunctionDescriptor.of(
-        ValueLayout.JAVA_LONG,
-        ValueLayout.ADDRESS,
-        ValueLayout.JAVA_LONG,
-        ValueLayout.ADDRESS,
-        ValueLayout.JAVA_LONG,
-        ValueLayout.JAVA_INT,
-        ValueLayout.JAVA_BOOLEAN,
-        ValueLayout.JAVA_BOOLEAN,
-    )
-
-    private val unpackLongsToShortsHandle: MethodHandle by lazy {
-        NativeDowncalls.bindCriticalHeap("unpack_longs_to_shorts", bitPackDescriptor)
-    }
-
-    private val packShortsToLongsHandle: MethodHandle by lazy {
-        NativeDowncalls.bindCriticalHeap("pack_shorts_to_longs", bitPackDescriptor)
-    }
-
-    private val unpackLongsToLongsHandle: MethodHandle by lazy {
-        NativeDowncalls.bindCriticalHeap("unpack_longs_to_longs", bitPackDescriptor)
-    }
-
-    private val packLongsToLongsHandle: MethodHandle by lazy {
-        NativeDowncalls.bindCriticalHeap("pack_longs_to_longs", bitPackDescriptor)
-    }
 
     fun unpackLongsToShorts(
         sourceLongs: MemorySegment,
@@ -42,7 +12,7 @@ object TotemBitPackSys {
         bitsPerEntry: Int,
         precise: Boolean,
         bigEndianSource: Boolean,
-    ): Long = unpackLongsToShortsHandle.invokeExact(
+    ): Long = TotemBitPackBindings.unpackLongsToShorts.invokeExact(
         sourceLongs,
         longsCount,
         destinationShorts,
@@ -60,7 +30,7 @@ object TotemBitPackSys {
         bitsPerEntry: Int,
         precise: Boolean,
         bigEndianDestination: Boolean,
-    ): Long = packShortsToLongsHandle.invokeExact(
+    ): Long = TotemBitPackBindings.packShortsToLongs.invokeExact(
         sourceShorts,
         elementCount,
         destinationLongs,
@@ -78,7 +48,7 @@ object TotemBitPackSys {
         bitsPerEntry: Int,
         precise: Boolean,
         bigEndianSource: Boolean,
-    ): Long = unpackLongsToLongsHandle.invokeExact(
+    ): Long = TotemBitPackBindings.unpackLongsToLongs.invokeExact(
         sourceLongs,
         longsCount,
         destinationLongs,
@@ -96,7 +66,7 @@ object TotemBitPackSys {
         bitsPerEntry: Int,
         precise: Boolean,
         bigEndianDestination: Boolean,
-    ): Long = packLongsToLongsHandle.invokeExact(
+    ): Long = TotemBitPackBindings.packLongsToLongs.invokeExact(
         sourceLongs,
         elementCount,
         destinationLongs,

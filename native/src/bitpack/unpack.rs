@@ -1,4 +1,5 @@
 use super::element::{decode_u64, UnpackElement};
+use super::unpack_runtime::unpack_runtime;
 
 #[inline(always)]
 fn unpack_padded_const<T: UnpackElement, const BITS: usize, const BIG_ENDIAN: bool>(
@@ -25,14 +26,14 @@ fn unpack_padded_const<T: UnpackElement, const BITS: usize, const BIG_ENDIAN: bo
     }
 
     let remainder = out_chunks.into_remainder();
-    if !remainder.is_empty() {
-        if let Some(&raw_word) = word_iter.next() {
-            let word = decode_u64::<BIG_ENDIAN>(raw_word);
+    if !remainder.is_empty()
+        && let Some(&raw_word) = word_iter.next()
+    {
+        let word = decode_u64::<BIG_ENDIAN>(raw_word);
 
-            for (entry_index, slot) in remainder.iter_mut().enumerate() {
-                let value = (word >> (entry_index * BITS)) & mask;
-                *slot = T::from_u64(value);
-            }
+        for (entry_index, slot) in remainder.iter_mut().enumerate() {
+            let value = (word >> (entry_index * BITS)) & mask;
+            *slot = T::from_u64(value);
         }
     }
 
@@ -110,7 +111,7 @@ fn unpack_spanning_const<T: UnpackElement, const BITS: usize, const BIG_ENDIAN: 
 }
 
 #[inline(always)]
-fn unpack_spanning_tail<T: UnpackElement, const BIG_ENDIAN: bool>(
+pub(super) fn unpack_spanning_tail<T: UnpackElement, const BIG_ENDIAN: bool>(
     remaining_longs: &[u64],
     remaining_destination: &mut [T],
     bits_per_entry: usize,
@@ -142,63 +143,6 @@ fn unpack_spanning_tail<T: UnpackElement, const BIG_ENDIAN: bool>(
 
         *slot = T::from_u64(value);
     }
-}
-
-#[inline(always)]
-fn unpack_runtime<T: UnpackElement, const BIG_ENDIAN: bool>(
-    source_longs: &[u64],
-    destination: &mut [T],
-    bits_per_entry: usize,
-    precise: bool,
-) -> usize {
-    let mask: u64 = if bits_per_entry >= 64 {
-        u64::MAX
-    } else {
-        (1u64 << bits_per_entry) - 1
-    };
-
-    if !precise {
-        let entries_per_long = 64 / bits_per_entry;
-        let unpacked_size = core::cmp::min(
-            source_longs.len().saturating_mul(entries_per_long),
-            destination.len(),
-        );
-        let mut out_iter = destination[..unpacked_size].iter_mut();
-
-        for &raw_word in source_longs {
-            let word = decode_u64::<BIG_ENDIAN>(raw_word);
-            let mut bit_index = 0;
-
-            for _ in 0..entries_per_long {
-                let Some(slot) = out_iter.next() else {
-                    break;
-                };
-                *slot = T::from_u64((word >> bit_index) & mask);
-                bit_index += bits_per_entry;
-            }
-        }
-
-        destination[unpacked_size..].fill(T::ZERO);
-        return unpacked_size;
-    }
-
-    let (remaining_longs, current_word) = if let Some((&first, rest)) = source_longs.split_first()
-    {
-        (rest, decode_u64::<BIG_ENDIAN>(first))
-    } else {
-        (&[][..], 0)
-    };
-
-    unpack_spanning_tail::<T, BIG_ENDIAN>(
-        remaining_longs,
-        destination,
-        bits_per_entry,
-        mask,
-        current_word,
-        0,
-    );
-
-    destination.len()
 }
 
 pub fn unpack_elements_dispatch<T: UnpackElement, const BIG_ENDIAN: bool>(

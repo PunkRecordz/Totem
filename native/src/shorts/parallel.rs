@@ -68,7 +68,7 @@ pub unsafe extern "C" fn totem_translate_shorts_lut_parallel(
 
 #[inline]
 fn for_each_short_chunk(slice: &mut [i16], operation: impl Fn(&mut [i16]) + Sync + Send) {
-    let threads = rayon::current_num_threads().max(1);
+    let threads = crate::pool::bandwidth_worker_count().max(1);
     if slice.len() < PARALLEL_THRESHOLD_ELEMENTS || threads <= 1 {
         operation(slice);
         return;
@@ -76,7 +76,9 @@ fn for_each_short_chunk(slice: &mut [i16], operation: impl Fn(&mut [i16]) + Sync
 
     let raw_chunk_size = slice.len().div_ceil(threads);
     let chunk_size = (raw_chunk_size.div_ceil(ALIGNMENT_ELEMENTS) * ALIGNMENT_ELEMENTS).max(ALIGNMENT_ELEMENTS);
-    slice.par_chunks_mut(chunk_size).for_each(operation);
+    crate::pool::install(|| {
+        slice.par_chunks_mut(chunk_size).for_each(operation);
+    });
 }
 
 #[cfg(test)]

@@ -1,7 +1,12 @@
 #[forbid(unsafe_code)]
 mod skip;
+#[forbid(unsafe_code)]
+mod skip_leaf;
+#[forbid(unsafe_code)]
+mod skip_stack;
 
-use skip::{read_be_u16, skip_nbt_tag, validate_matched_tag, NbtSkipError};
+use skip::skip_nbt_tag;
+use skip_leaf::{read_be_u16, validate_matched_tag, NbtSkipError};
 
 /// Calculates the exact byte size of an NBT compound tag starting at `ptr`.
 /// Returns the size in bytes including the trailing Tag_End (0), -1 if truncated, -2 if malformed, or -3 if depth exceeded.
@@ -162,9 +167,7 @@ mod tests {
             deep_nbt.extend_from_slice(&(1u16.to_be_bytes()));
             deep_nbt.push(b'a');
         }
-        for _ in 0..601 {
-            deep_nbt.push(0u8);
-        }
+        deep_nbt.resize(deep_nbt.len() + 601, 0u8);
         let deep_size = unsafe { calculate_compound_size(deep_nbt.as_ptr(), deep_nbt.len() as u64) };
         assert_eq!(deep_size, -3);
     }

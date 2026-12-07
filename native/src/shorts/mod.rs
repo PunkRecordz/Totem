@@ -2,6 +2,8 @@ pub mod lut;
 pub mod ops;
 pub mod parallel;
 pub mod scan;
+#[cfg(target_arch = "x86_64")]
+mod scan_avx2;
 
 pub use lut::translate_shorts_lut;
 pub use ops::{fill_shorts, replace_shorts};
@@ -36,8 +38,8 @@ mod tests {
     fn test_translate_shorts_lut() {
         let mut sample = vec![0i16, 1, 2, 3, 4, 5, 0, 1];
         let mut lut = vec![0i16; 65536];
-        for i in 0..65536 {
-            lut[i] = i as i16;
+        for (i, slot) in lut.iter_mut().enumerate() {
+            *slot = i as i16;
         }
         lut[0] = 100;
         lut[1] = 101;
@@ -68,7 +70,7 @@ mod tests {
 
     #[test]
     fn test_count_and_scan_matching_shorts() {
-        let mut sample = vec![0u16; 100];
+        let mut sample = [0u16; 100];
         sample[5] = 42;
         sample[15] = 99;
         sample[40] = 42;

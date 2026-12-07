@@ -1,39 +1,46 @@
 /// Helper to encode a single short element into VarInt bytes using a simple loop.
+/// Returns `false` if `destination` lacks space.
 #[inline(always)]
-pub(super) fn encode_single(value: u16, destination: &mut [u8], offset: &mut usize) {
+pub(super) fn encode_single(value: u16, destination: &mut [u8], offset: &mut usize) -> bool {
     let mut temp_value = value as u32;
 
     loop {
+        let Some(slot) = destination.get_mut(*offset) else {
+            return false;
+        };
         let mut byte = (temp_value & 0x7F) as u8;
         temp_value >>= 7;
 
         if temp_value != 0 {
             byte |= 0x80;
-            destination[*offset] = byte;
+            *slot = byte;
             *offset += 1;
         } else {
-            destination[*offset] = byte;
+            *slot = byte;
             *offset += 1;
-            break;
+            return true;
         }
     }
 }
 
 /// Helper to encode a single short element branchlessly into a 32-bit register write.
-/// Returns the new destination offset.
+/// Returns `Some(new_offset)` or `None` if `destination` lacks space.
 #[inline(always)]
 pub(super) fn encode_single_branchless(
     value: u16,
     destination: &mut [u8],
     offset: usize,
-) -> usize {
+) -> Option<usize> {
     let Some(dest_chunk) = destination
         .get_mut(offset..offset + 4)
         .and_then(|s| s.first_chunk_mut::<4>())
     else {
         let mut next = offset;
-        encode_single(value, destination, &mut next);
-        return next;
+        return if encode_single(value, destination, &mut next) {
+            Some(next)
+        } else {
+            None
+        };
     };
 
     let val = value as i32;
@@ -48,7 +55,7 @@ pub(super) fn encode_single_branchless(
     *dest_chunk = out.to_le_bytes();
 
     let length = 1 + (f1 & 1) + (f2 & 1);
-    offset + length as usize
+    Some(offset + length as usize)
 }
 
 /// Helper to attempt encoding 4 elements at once using SIMD-in-a-register.

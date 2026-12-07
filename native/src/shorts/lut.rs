@@ -138,6 +138,13 @@ pub(crate) fn translate_shorts_lut_slice(slice: &mut [i16], lookup_table: &[i16;
     }
 }
 
+pub(crate) fn translate_u16_lut_slice(slice: &mut [u16], lookup_table: &[u16; 65536]) {
+    let signed_slice =
+        unsafe { core::slice::from_raw_parts_mut(slice.as_mut_ptr() as *mut i16, slice.len()) };
+    let signed_lut = unsafe { &*(lookup_table as *const [u16; 65536] as *const [i16; 65536]) };
+    translate_shorts_lut_slice(signed_slice, signed_lut);
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn translate_shorts_lut(
     data: *mut i16,

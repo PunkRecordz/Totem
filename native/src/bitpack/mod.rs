@@ -3,7 +3,13 @@ pub mod element;
 #[forbid(unsafe_code)]
 pub mod pack;
 #[forbid(unsafe_code)]
+mod pack_runtime;
+#[cfg(test)]
+mod tests;
+#[forbid(unsafe_code)]
 pub mod unpack;
+#[forbid(unsafe_code)]
+mod unpack_runtime;
 
 use pack::pack_elements_dispatch;
 use unpack::unpack_elements_dispatch;
@@ -133,91 +139,5 @@ pub unsafe extern "C" fn pack_longs_to_longs(
         pack_elements_dispatch::<u64, true>(source, destination, bits_per_entry as usize, precise)
     } else {
         pack_elements_dispatch::<u64, false>(source, destination, bits_per_entry as usize, precise)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_pack_unpack_shorts_all_bits_and_modes() {
-        let count = 4096usize;
-        for bits in 1..=16u32 {
-            let max_val = if bits == 16 { 65535u32 } else { (1u32 << bits) - 1 };
-            let input: Vec<u16> = (0..count)
-                .map(|index| ((index as u32 * 37 + 13) & max_val) as u16)
-                .collect();
-
-            for &precise in &[false, true] {
-                for &big_endian in &[false, true] {
-                    let longs_count = if precise {
-                        (count * bits as usize + 63) / 64
-                    } else {
-                        let per_long = 64 / bits as usize;
-                        (count + per_long - 1) / per_long
-                    };
-
-                    let mut packed = vec![0u64; longs_count];
-                    let mut unpacked = vec![0u16; count];
-
-                    unsafe {
-                        let written = pack_shorts_to_longs(
-                            input.as_ptr(),
-                            count,
-                            packed.as_mut_ptr(),
-                            longs_count,
-                            bits,
-                            precise,
-                            big_endian,
-                        );
-                        assert_eq!(written, longs_count);
-
-                        let read_count = unpack_longs_to_shorts(
-                            packed.as_ptr(),
-                            longs_count,
-                            unpacked.as_mut_ptr(),
-                            count,
-                            bits,
-                            precise,
-                            big_endian,
-                        );
-                        assert_eq!(read_count, count);
-                    }
-
-                    assert_eq!(input, unpacked, "Mismatch at bits={bits}, precise={precise}, big_endian={big_endian}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn test_pack_unpack_longs_all_bits_and_modes() {
-        let count = 4096usize;
-        for bits in 1..=20u32 {
-            let mask = (1u64 << bits) - 1;
-            let input: Vec<u64> = (0..count)
-                .map(|index| (index as u64 * 131 + 7) & mask)
-                .collect();
-
-            for &precise in &[false, true] {
-                let longs_count = if precise {
-                    (count * bits as usize + 63) / 64
-                } else {
-                    let per_long = 64 / bits as usize;
-                    (count + per_long - 1) / per_long
-                };
-
-                let mut packed = vec![0u64; longs_count];
-                let mut unpacked = vec![0u64; count];
-
-                unsafe {
-                    pack_longs_to_longs(input.as_ptr(), count, packed.as_mut_ptr(), longs_count, bits, precise, false);
-                    unpack_longs_to_longs(packed.as_ptr(), longs_count, unpacked.as_mut_ptr(), count, bits, precise, false);
-                }
-
-                assert_eq!(input, unpacked, "Longs mismatch at bits={bits}, precise={precise}");
-            }
-        }
     }
 }

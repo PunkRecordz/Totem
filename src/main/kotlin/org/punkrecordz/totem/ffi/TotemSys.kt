@@ -52,25 +52,27 @@ object TotemSys {
         sourceSlice: MemorySegment,
         sourceLength: Long,
         destinationSlice: MemorySegment,
-    ): Long = TotemSysBindings.encodeShortsVarInt.invokeExact(
-        sourceSlice,
-        sourceLength,
-        destinationSlice,
-        destinationSlice.byteSize(),
-    ) as Long
+    ): Long {
+        val written = TotemSysBindings.encodeShortsVarInt.invokeExact(
+            sourceSlice,
+            sourceLength,
+            destinationSlice,
+            destinationSlice.byteSize(),
+        ) as Long
+
+        if (sourceLength > 0L && written == 0L) {
+            throw IllegalStateException(
+                "Native VarInt encoding failed for $sourceLength elements into ${destinationSlice.byteSize()} bytes",
+            )
+        }
+
+        return written
+    }
 
     fun calculateVarIntEncodedSize(
         sourceSlice: MemorySegment,
         sourceLength: Long,
     ): Long = TotemSysBindings.varIntEncodedSize.invokeExact(
-        sourceSlice,
-        sourceLength,
-    ) as Long
-
-    fun countVarIntTerminals(
-        sourceSlice: MemorySegment,
-        sourceLength: Long = sourceSlice.byteSize(),
-    ): Long = TotemSysBindings.countVarIntTerminals.invokeExact(
         sourceSlice,
         sourceLength,
     ) as Long
@@ -166,19 +168,6 @@ object TotemSys {
         }
 
         return entryOffset
-    }
-
-    fun findVarIntBoundaries(
-        sourceSlice: MemorySegment,
-        partitionCount: Int,
-        outputByteStarts: MemorySegment,
-    ) {
-        TotemSysBindings.findVarIntBoundaries.invokeExact(
-            sourceSlice,
-            sourceSlice.byteSize(),
-            partitionCount,
-            outputByteStarts,
-        )
     }
 
     fun calculateListSize(

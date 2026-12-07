@@ -93,4 +93,81 @@ internal object TotemParallelSys {
         TotemParallelBindings.translateShortsLutParallel.invokeExact(dataSlice, length, lookupTableSlice)
     }
 
+    fun replaceVarIntBytesParallel(
+        dataSlice: MemorySegment,
+        byteLength: Long,
+        target: Byte,
+        replacement: Byte,
+    ) {
+        val status = TotemParallelBindings.replaceVarIntBytesParallel.invokeExact(
+            dataSlice,
+            byteLength,
+            target,
+            replacement,
+        ) as Int
+
+        if (status < 0) {
+            throw IllegalArgumentException(
+                "In-place VarInt replacement failed with status $status for target=$target, replacement=$replacement",
+            )
+        }
+    }
+
+    fun calculateVarIntTranslatePartitionSizes(
+        sourceSlice: MemorySegment,
+        byteLength: Long,
+        lookupTableSlice: MemorySegment,
+        byteBoundariesOut: MemorySegment,
+        partitionSizesOut: MemorySegment,
+        maxPartitions: Int,
+        partitionCountOut: MemorySegment,
+    ): Long {
+        val totalBytes = TotemParallelBindings.varIntTranslatePartitionSizes.invokeExact(
+            sourceSlice,
+            byteLength,
+            lookupTableSlice,
+            byteBoundariesOut,
+            partitionSizesOut,
+            maxPartitions,
+            partitionCountOut,
+        ) as Long
+
+        if (totalBytes < 0L) {
+            throw IllegalArgumentException(
+                "Malformed VarInt stream during translate sizing (sourceBytes=$byteLength, status=$totalBytes)",
+            )
+        }
+
+        return totalBytes
+    }
+
+    fun translateVarIntParallel(
+        sourceSlice: MemorySegment,
+        byteLength: Long,
+        lookupTableSlice: MemorySegment,
+        byteBoundaries: MemorySegment,
+        partitionSizes: MemorySegment,
+        partitionCount: Int,
+        destinationSlice: MemorySegment,
+    ): Long {
+        val writtenBytes = TotemParallelBindings.varIntTranslateParallel.invokeExact(
+            sourceSlice,
+            byteLength,
+            lookupTableSlice,
+            byteBoundaries,
+            partitionSizes,
+            partitionCount,
+            destinationSlice,
+            destinationSlice.byteSize(),
+        ) as Long
+
+        if (writtenBytes < 0L) {
+            throw IllegalStateException(
+                "Native parallel VarInt translation failed with status $writtenBytes (sourceBytes=$byteLength)",
+            )
+        }
+
+        return writtenBytes
+    }
+
 }

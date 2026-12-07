@@ -1,5 +1,5 @@
 #[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
+#[target_feature(enable = "avx2,popcnt")]
 fn varint_encoded_size_avx2(source: &[u16]) -> usize {
     use crate::simd::load_u16x16;
     use core::arch::x86_64::*;
@@ -64,7 +64,7 @@ fn varint_encoded_size_avx2(source: &[u16]) -> usize {
 }
 
 #[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
+#[target_feature(enable = "avx2,popcnt")]
 #[inline]
 fn count_mask_exceeding_avx2(
     v0: core::arch::x86_64::__m256i,
@@ -127,7 +127,7 @@ fn varint_encoded_size_swar(source: &[u16]) -> usize {
 #[inline]
 pub(crate) fn varint_encoded_size_slice(source: &[u16]) -> u64 {
     #[cfg(target_arch = "x86_64")]
-    if is_x86_feature_detected!("avx2") {
+    if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("popcnt") {
         return unsafe { varint_encoded_size_avx2(source) } as u64;
     }
 

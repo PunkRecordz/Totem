@@ -51,30 +51,14 @@ internal object NativeShortViewSimdOps {
             return
         }
 
-        val scratch = LookupTableScratch.get()
-        val copyCount = minOf(LOOKUP_TABLE_ENTRIES, lookupTable.size)
-        val copiedBytes = copyCount.toLong() * Short.SIZE_BYTES
-
-        MemorySegment.copy(
-            MemorySegment.ofArray(lookupTable),
-            0L,
-            scratch.segment,
-            0L,
-            copiedBytes,
-        )
-
-        if (copyCount < scratch.dirtyEntries) {
-            val staleBytes = (scratch.dirtyEntries - copyCount).toLong() * Short.SIZE_BYTES
-            scratch.segment.asSlice(copiedBytes, staleBytes).fill(0)
-        }
-        scratch.dirtyEntries = copyCount
+        val lookupTableSegment = LookupTableScratch.get().populate(lookupTable)
 
         if (elementCount < SHORT_VIEW_PARALLEL_THRESHOLD) {
-            TotemSys.translateShorts(payloadSlice, elementCount, scratch.segment)
+            TotemSys.translateShorts(payloadSlice, elementCount, lookupTableSegment)
             return
         }
 
-        TotemParallelSys.translateShortsParallel(payloadSlice, elementCount, scratch.segment)
+        TotemParallelSys.translateShortsParallel(payloadSlice, elementCount, lookupTableSegment)
     }
 
     fun scanMatchingIndices(

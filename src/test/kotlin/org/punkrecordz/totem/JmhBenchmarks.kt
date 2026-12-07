@@ -18,6 +18,7 @@ import org.punkrecordz.totem.io.compression.CompressionType
 import org.punkrecordz.totem.tag.ByteArrayTag
 import org.punkrecordz.totem.tag.CompoundTag
 import org.punkrecordz.totem.tag.Tags
+import org.punkrecordz.totem.view.replaceVarIntInPlace
 import org.punkrecordz.totem.view.toVarIntByteArray
 import org.punkrecordz.totem.view.toVarIntShortArray
 import java.lang.foreign.Arena
@@ -72,6 +73,36 @@ open class JmhBenchmarks {
             val newRoot = rebuildRootWithBlockData(root, schematic, modifiedData)
 
             Totem.save(name, newRoot, tempTotemPath, CompressionType.GZIP)
+            return tempTotemPath.toFile().length()
+        }
+    }
+
+    @Benchmark
+    fun benchmarkTotemInPlacePipeline(): Long {
+        Arena.ofConfined().use { arena ->
+            val (name, root) = Totem.load(schematicPath, arena)
+
+            val schematic = if (root.containsKey("Width")) root else root.getCompound("Schematic")!!
+            val dataTag = if (schematic.containsKey("BlockData")) {
+                schematic.getByteArray("BlockData")!!
+            } else {
+                schematic.getCompound("Blocks")!!.getByteArray("Data")!!
+            }
+
+            if (!dataTag.replaceVarIntInPlace(0.toShort(), 1.toShort())) {
+                val width = schematic.getShort("Width")!!.toInt()
+                val height = schematic.getShort("Height")!!.toInt()
+                val length = schematic.getShort("Length")!!.toInt()
+                val volume = width * height * length
+                val blocks = dataTag.toVarIntShortArray(volume, arena)
+                blocks.replaceAll(0.toShort(), 1.toShort())
+                val modifiedData = blocks.toVarIntByteArray(arena)
+                val newRoot = rebuildRootWithBlockData(root, schematic, modifiedData)
+                Totem.save(name, newRoot, tempTotemPath, CompressionType.GZIP)
+                return tempTotemPath.toFile().length()
+            }
+
+            Totem.save(name, root, tempTotemPath, CompressionType.GZIP)
             return tempTotemPath.toFile().length()
         }
     }
