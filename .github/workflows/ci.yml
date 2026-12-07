@@ -1,0 +1,132 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  rust:
+    name: Rust (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            output_name: libtotem_sys.so
+            platform_dir: linux_x86_64
+            run_tests: true
+            upload_for_jvm: true
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            output_name: libtotem_sys.so
+            platform_dir: linux_aarch64
+            run_tests: false
+            upload_for_jvm: false
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            output_name: libtotem_sys.dylib
+            platform_dir: macos_aarch64
+            run_tests: true
+            upload_for_jvm: false
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            output_name: totem_sys.dll
+            platform_dir: windows_x86_64
+            run_tests: true
+            upload_for_jvm: false
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+          components: clippy
+
+      - name: Rust Cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "native -> target"
+
+      - name: Install aarch64 gcc (Linux ARM64 only)
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu
+
+      - name: Clippy
+        working-directory: ./native
+        run: cargo clippy --all-targets --target ${{ matrix.target }} -- -A clippy::missing_safety_doc -D warnings
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+
+      - name: Test Native Crate
+        if: matrix.run_tests
+        working-directory: ./native
+        run: cargo test --target ${{ matrix.target }}
+
+      - name: Build Native Binary
+        working-directory: ./native
+        run: cargo build --release --target ${{ matrix.target }}
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+
+      - name: Upload Linux x86_64 Binary for JVM Tests
+        if: matrix.upload_for_jvm
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-native-${{ matrix.platform_dir }}
+          path: ./native/target/${{ matrix.target }}/release/${{ matrix.output_name }}
+
+  jvm:
+    name: Code Guards & JVM Tests
+    needs: rust
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Enforce File Line Limit and Pure-Rust Compression Guard
+        run: |
+          python3 - <<'EOF'
+          import pathlib, sys
+          oversized = []
+          for root in ("src/main", "native/src"):
+              for path in sorted(pathlib.Path(root).rglob("*")):
+                  if path.suffix in (".kt", ".rs"):
+                      lines = len(path.read_text(encoding="utf-8").splitlines())
+                      if lines > 200:
+                          oversized.append((lines, str(path)))
+          if oversized:
+              print("Files exceeding 200 lines:")
+              for count, path in oversized:
+                  print(f"  {count:4d} {path}")
+              sys.exit(1)
+          EOF
+          if grep -rn 'java\.util\.zip' src/main; then
+            echo "Forbidden java.util.zip usage found in src/main"
+            exit 1
+          fi
+
+      - name: Set up JDK 24
+        uses: actions/setup-java@v4
+        with:
+          java-version: '24'
+          distribution: 'temurin'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Download Linux x86_64 Native Binary
+        uses: actions/download-artifact@v4
+        with:
+          name: ci-native-linux_x86_64
+          path: src/main/resources/natives/linux_x86_64
+
+      - name: Run Gradle Check
+        run: ./gradlew check -PskipRustBuild --max-workers=4

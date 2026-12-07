@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "org.punkrecordz"
-version = "2.0.4"
+version = "2.1.0"
 
 java {
     withSourcesJar()
@@ -79,12 +79,18 @@ fun getLibraryFileName(): String {
     }
 }
 
+val skipRustBuild = providers.gradleProperty("skipRustBuild")
+    .map { rawValue -> rawValue.isEmpty() || rawValue.equals("true", ignoreCase = true) }
+    .orElse(false)
+
 val compileRust = tasks.register<Exec>("compileRust") {
+    onlyIf { !skipRustBuild.get() }
     workingDir = file("native")
     commandLine("cargo", "build", "--release")
 }
 
 val copyNativeLibrary = tasks.register<Copy>("copyNativeLibrary") {
+    onlyIf { !skipRustBuild.get() }
     dependsOn(compileRust)
     val platformDir = getPlatformDirectoryName()
     val libName = getLibraryFileName()

@@ -46,9 +46,10 @@ End-to-end NBT pipeline (loading a compressed schematic of 44 million blocks (`1
 | **Querz NBT** (Standard Java NBT) | 929.20 ms | ± 130.61 ms | 899.80 – 970.90 ms | 33.92 ms | Baseline (`1.00x`) |
 | **Totem 1.0.2** | 216.19 ms | ± 46.86 ms | 201.51 – 231.03 ms | 12.17 ms | 4.30x Faster |
 | **Totem 2.0.2** | 76.93 ms | ± 11.87 ms | 72.17 – 80.50 ms | 3.08 ms | 12.08x Faster |
-| **Totem 2.0.4** | **56.66 ms** | **± 6.42 ms** | **54.38 – 58.51 ms** | **1.67 ms** | **16.40x Faster** |
+| **Totem 2.0.4** | 56.66 ms | ± 6.42 ms | 54.38 – 58.51 ms | 1.67 ms | 16.40x Faster |
+| **Totem 2.1.0** | **40.06 ms** | **± 1.65 ms** | **39.37 – 40.52 ms** | **0.43 ms** | **23.20x Faster** |
 
-*Measured with JMH 1.37 (`5 × 2s` measurement iterations, `3 × 2s` warmup, `-Xms6g -Xmx8g -XX:+AlwaysPreTouch`) on an **AMD Ryzen 7 6800HS** (8 cores / 16 threads) running JDK 24.0.1 (HotSpot 64-Bit Server VM).*
+*For single-byte block ID replacements (`0..127`), the in-place `replaceVarIntInPlace` fast path completes the same pipeline in **24.22 ± 2.86 ms** (**38.36x** faster than Querz, `23.76 – 25.54 ms`, `σ = 0.74 ms`). Measured with JMH 1.37 (`5 × 2s` measurement iterations, `3 × 2s` warmup) on an **AMD Ryzen 7 6800HS** (8 cores / 16 threads, HotSpot 64-Bit Server VM): baseline through `2.0.4` on JDK 24.0.1 (`-Xms6g -Xmx8g -XX:+AlwaysPreTouch`); `2.1.0` on JDK 24.0.2 (`-Xms1g -Xmx4g`).*
 
 ### 1 Billion Blocks Schematic Conversion
 
@@ -79,7 +80,7 @@ repositories {
 }
 
 dependencies {
-    implementation("org.punkrecordz:totem:2.0.4")
+    implementation("org.punkrecordz:totem:2.1.0")
 }
 ```
 
