@@ -4,8 +4,10 @@ import org.punkrecordz.totem.ffi.TotemCodecSys
 import org.punkrecordz.totem.io.allocateUninitialized
 import java.lang.foreign.Arena
 import java.lang.foreign.MemorySegment
+import java.lang.foreign.ValueLayout
 import java.lang.ref.Reference
-import java.util.zip.DataFormatException
+
+private const val MAX_INFLATE_TLS_RETAIN_BYTES: Long = 64L * 1024L * 1024L
 
 class ZlibCompression(val level: Int = 1) : Compression {
 
@@ -15,13 +17,18 @@ class ZlibCompression(val level: Int = 1) : Compression {
     ): MemorySegment {
         val transientSlice = decompressTransient(input)
         val decompressedBytes = transientSlice.byteSize()
-        val outputSegment = arena.allocateUninitialized(decompressedBytes)
 
-        if (decompressedBytes > 0L) {
-            MemorySegment.copy(transientSlice, 0L, outputSegment, 0L, decompressedBytes)
+        return try {
+            val outputSegment = arena.allocateUninitialized(decompressedBytes)
+            if (decompressedBytes > 0L) {
+                MemorySegment.copy(transientSlice, 0L, outputSegment, 0L, decompressedBytes)
+            }
+            outputSegment
+        } finally {
+            if (decompressedBytes > MAX_INFLATE_TLS_RETAIN_BYTES) {
+                TotemCodecSys.inflateTrimTlsResult(MAX_INFLATE_TLS_RETAIN_BYTES)
+            }
         }
-
-        return outputSegment
     }
 
     override fun decompressTransient(input: MemorySegment): MemorySegment {
@@ -93,28 +100,25 @@ class ZlibCompression(val level: Int = 1) : Compression {
         nativeInput: MemorySegment,
         scratch: CompressionScratch,
     ): MemorySegment {
-        val inflater = scratch.zlibInflater
-        inflater.reset()
+        val resultAddressSegment = scratch.resultAddressSegment
+        val producedBytes = TotemCodecSys.inflateStreamTls(
+            format = TotemCodecSys.FORMAT_ZLIB,
+            source = nativeInput,
+            outAddress = resultAddressSegment,
+        )
 
-        return try {
-            val state = DeflateStreamInflater.inflateStream(
-                input = nativeInput,
-                startOffset = 0L,
-                endOffset = nativeInput.byteSize(),
-                inflater = inflater,
-                scratch = scratch,
-                initialSegment = scratch.outputSegment,
-                initialProducedBytes = 0L,
-                crc32 = null,
-                formatName = "ZLIB",
+        if (producedBytes < 0L) {
+            throw IllegalArgumentException(
+                "Malformed ZLIB stream of ${nativeInput.byteSize()} bytes (native status $producedBytes)",
             )
-
-            state.segment.asSlice(0L, state.totalProducedBytes)
-        } catch (exception: DataFormatException) {
-            throw IllegalArgumentException("Malformed ZLIB stream: ${exception.message}", exception)
-        } finally {
-            inflater.reset()
         }
+
+        if (producedBytes == 0L) {
+            return MemorySegment.NULL
+        }
+
+        val resultAddress = resultAddressSegment.get(ValueLayout.JAVA_LONG_UNALIGNED, 0L)
+        return MemorySegment.ofAddress(resultAddress).reinterpret(producedBytes)
     }
 
 }

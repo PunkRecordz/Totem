@@ -80,95 +80,30 @@ internal object TotemCodecSys {
         sourceLength: Long,
     ): Long = TotemCodecBindings.deflateBound.invokeExact(format, sourceLength) as Long
 
-    fun frameBound(rawLength: Long): Long = TotemCodecBindings.frameBound.invokeExact(rawLength) as Long
-
-    fun frameChunk(
-        level: Int,
-        source: MemorySegment,
-        destination: MemorySegment,
-    ): Long {
-        requireLevel(level)
-        requireNative(source, "frame source")
-        requireNative(destination, "frame destination")
-
-        val handle = when {
-            level <= MAX_CRITICAL_DEFLATE_LEVEL && source.byteSize() <= CRITICAL_DEFLATE_INPUT_LIMIT_BYTES ->
-                TotemCodecBindings.frameChunkCritical
-            else -> TotemCodecBindings.frameChunkStandard
-        }
-
-        return handle.invokeExact(
-            level,
-            source,
-            source.byteSize(),
-            destination,
-            destination.byteSize(),
-        ) as Long
-    }
-
-    fun frameChunks(
-        level: Int,
-        sourceDescriptors: MemorySegment,
-        chunkCount: Int,
-        destination: MemorySegment,
-        sectorCountsOut: MemorySegment,
-        parallel: Boolean,
-    ): Long {
-        requireLevel(level)
-
-        return TotemCodecBindings.frameChunks.invokeExact(
-            level,
-            sourceDescriptors,
-            chunkCount,
-            destination,
-            destination.byteSize(),
-            sectorCountsOut,
-            if (parallel) 1 else 0,
-        ) as Long
-    }
-
-    fun inflateChunks(
-        region: MemorySegment,
-        firstChunk: Int,
-        chunkCount: Int,
-        destination: MemorySegment,
-        entriesOut: MemorySegment,
-        parallel: Boolean,
-    ): Long = TotemCodecBindings.inflateChunks.invokeExact(
-        region,
-        region.byteSize(),
-        firstChunk,
-        chunkCount,
-        destination,
-        destination.byteSize(),
-        entriesOut,
-        if (parallel) 1 else 0,
-    ) as Long
-
-    fun gzipSlicesBound(
-        descriptors: MemorySegment,
-        sliceCount: Int,
-    ): Long = TotemCodecBindings.gzipSlicesBound.invokeExact(
-        descriptors,
-        sliceCount,
-    ) as Long
-
-    fun gzipCompressSlices(
+    fun gzipCompressSlicesTls(
         level: Int,
         descriptors: MemorySegment,
         sliceCount: Int,
-        staging: MemorySegment,
+        outAddress: MemorySegment,
     ): Long {
         requireLevel(level)
-        requireNative(staging, "gzip staging")
+        requireNative(descriptors, "gzip descriptors")
+        requireNative(outAddress, "gzip result address")
 
-        return TotemCodecBindings.gzipCompressSlices.invokeExact(
+        return TotemCodecBindings.gzipCompressSlicesTls.invokeExact(
             level,
             descriptors,
             sliceCount,
-            staging,
-            staging.byteSize(),
+            outAddress,
         ) as Long
+    }
+
+    fun gzipTrimTlsResult(maxRetainBytes: Long) {
+        require(maxRetainBytes >= 0L) {
+            "Max retained TLS result bytes must be non-negative: maxRetainBytes=$maxRetainBytes"
+        }
+
+        TotemCodecBindings.gzipTrimTlsResult.invokeExact(maxRetainBytes)
     }
 
     fun gzipInflateMembers(
@@ -190,7 +125,51 @@ internal object TotemCodecSys {
         ) as Long
     }
 
-    private fun requireNative(
+    fun inflateStreamTls(
+        format: Int,
+        source: MemorySegment,
+        outAddress: MemorySegment,
+    ): Long {
+        requireNative(source, "inflate stream source")
+        requireNative(outAddress, "inflate stream result address")
+
+        return TotemCodecBindings.inflateStreamTls.invokeExact(
+            format,
+            source,
+            source.byteSize(),
+            outAddress,
+        ) as Long
+    }
+
+    fun inflateTrimTlsResult(maxRetainBytes: Long) {
+        require(maxRetainBytes >= 0L) {
+            "Max retained inflate TLS bytes must be non-negative: maxRetainBytes=$maxRetainBytes"
+        }
+
+        TotemCodecBindings.inflateTrimTlsResult.invokeExact(maxRetainBytes)
+    }
+
+    fun inflatePrefix(
+        source: MemorySegment,
+        startOffset: Long,
+        destination: MemorySegment,
+        maxBytesToWrite: Long,
+        initialBytesToSkip: Long,
+    ): Long {
+        requireNative(source, "prefix inflate source")
+        requireNative(destination, "prefix inflate destination")
+
+        return TotemCodecBindings.inflatePrefix.invokeExact(
+            source,
+            source.byteSize(),
+            startOffset,
+            destination,
+            maxBytesToWrite,
+            initialBytesToSkip,
+        ) as Long
+    }
+
+    internal fun requireNative(
         segment: MemorySegment,
         role: String,
     ) {
@@ -199,7 +178,7 @@ internal object TotemCodecSys {
         }
     }
 
-    private fun requireLevel(level: Int) {
+    internal fun requireLevel(level: Int) {
         require(level in MIN_LEVEL..MAX_LEVEL) {
             "Compression level must be in $MIN_LEVEL..$MAX_LEVEL, but was $level"
         }

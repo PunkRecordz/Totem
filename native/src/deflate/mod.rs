@@ -1,8 +1,19 @@
 pub mod codec;
+pub mod crc32;
+pub mod fast_gzip;
 pub mod gzip_batch;
+pub mod gzip_header;
+pub mod prefix;
+pub mod stream;
+#[cfg(test)]
+mod stream_tests;
 
 pub use crate::ByteSliceDescriptor;
-pub use gzip_batch::{totem_gzip_compress_slices, totem_gzip_inflate_members, totem_gzip_slices_bound};
+pub use gzip_batch::{
+    totem_gzip_compress_slices_tls, totem_gzip_inflate_members, totem_gzip_trim_tls_result,
+};
+pub use prefix::totem_inflate_prefix;
+pub use stream::{totem_inflate_stream_tls, totem_inflate_trim_tls_result};
 
 use codec::{DeflateFormat, InflateError};
 

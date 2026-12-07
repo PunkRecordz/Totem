@@ -3,25 +3,13 @@ package org.punkrecordz.totem.io.compression
 import java.lang.foreign.Arena
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
-import java.nio.ByteBuffer
-import java.util.zip.CRC32
-import java.util.zip.Inflater
 
 internal class CompressionScratch {
 
-    val zlibInflater: Inflater = Inflater(false)
-    val rawInflater: Inflater = Inflater(true)
-    val crc32: CRC32 = CRC32()
-
     val consumedBytesSegment: MemorySegment = allocateAligned(ValueLayout.JAVA_LONG.byteSize())
+    val resultAddressSegment: MemorySegment = allocateAligned(ValueLayout.JAVA_LONG.byteSize())
     val gzipMemberOffsetsSegment: MemorySegment =
         allocateAligned(MAX_SCANNED_GZIP_MEMBERS.toLong() * ValueLayout.JAVA_LONG.byteSize())
-
-    private val streamInputSegment: MemorySegment = allocateAligned(STREAM_WINDOW_BYTES.toLong())
-    private val streamInputByteBuffer: ByteBuffer = streamInputSegment.asByteBuffer()
-
-    val streamWindowSegment: MemorySegment = allocateAligned(STREAM_WINDOW_BYTES.toLong())
-    private val streamWindowByteBuffer: ByteBuffer = streamWindowSegment.asByteBuffer()
 
     private var sliceDescriptorsSegment: MemorySegment =
         allocateAligned(INITIAL_DESCRIPTOR_CAPACITY.toLong() * DESCRIPTOR_STRIDE_BYTES)
@@ -31,6 +19,8 @@ internal class CompressionScratch {
 
     var inputSegment: MemorySegment = allocateAligned(INITIAL_INPUT_CAPACITY_BYTES)
         private set
+
+    private var fileReadSegment: MemorySegment = allocateAligned(INITIAL_INPUT_CAPACITY_BYTES)
 
     val outputCapacity: Long
         get() = outputSegment.byteSize()
@@ -137,41 +127,27 @@ internal class CompressionScratch {
         return inputSegment
     }
 
-    fun copyToStreamInputBuffer(
-        source: MemorySegment,
-        sourceOffset: Long,
-        byteCount: Int,
-    ): ByteBuffer {
-        require(byteCount in 0..STREAM_WINDOW_BYTES) {
-            "Stream input chunk ($byteCount bytes) must be within 0..$STREAM_WINDOW_BYTES"
+    fun acquireFileReadBuffer(requiredBytes: Long): MemorySegment {
+        require(requiredBytes in 0L..MAX_OUTPUT_CAPACITY_BYTES) {
+            "File read buffer request ($requiredBytes bytes) must be within 0..$MAX_OUTPUT_CAPACITY_BYTES"
         }
 
-        if (byteCount > 0) {
-            MemorySegment.copy(source, sourceOffset, streamInputSegment, 0L, byteCount.toLong())
+        if (requiredBytes > fileReadSegment.byteSize()) {
+            var nextCapacity = fileReadSegment.byteSize()
+            while (nextCapacity < requiredBytes) {
+                nextCapacity = minOf(MAX_OUTPUT_CAPACITY_BYTES, nextCapacity * 2L)
+            }
+            fileReadSegment = allocateAligned(nextCapacity)
         }
 
-        streamInputByteBuffer.clear()
-        streamInputByteBuffer.limit(byteCount)
-
-        return streamInputByteBuffer
-    }
-
-    fun prepareStreamOutputWindow(maxBytes: Int = STREAM_WINDOW_BYTES): ByteBuffer {
-        val clampedLimit = minOf(maxBytes, STREAM_WINDOW_BYTES)
-        streamWindowByteBuffer.clear()
-        streamWindowByteBuffer.limit(clampedLimit)
-
-        return streamWindowByteBuffer
-    }
-
-    fun readableStreamOutputWindow(producedBytes: Int): ByteBuffer {
-        streamWindowByteBuffer.clear()
-        streamWindowByteBuffer.limit(producedBytes)
-
-        return streamWindowByteBuffer
+        return fileReadSegment.asSlice(0L, requiredBytes)
     }
 
     private fun ensureInputCapacity(requiredBytes: Long) {
+        require(requiredBytes in 0L..MAX_OUTPUT_CAPACITY_BYTES) {
+            "Scratch input buffer request ($requiredBytes bytes) must be within 0..$MAX_OUTPUT_CAPACITY_BYTES"
+        }
+
         if (requiredBytes <= inputSegment.byteSize()) {
             return
         }
@@ -189,7 +165,6 @@ internal class CompressionScratch {
         const val ALIGNMENT_BYTES: Long = 64L
         const val INITIAL_OUTPUT_CAPACITY_BYTES: Long = 1L * 1024L * 1024L
         const val MAX_OUTPUT_CAPACITY_BYTES: Long = 16L * 1024L * 1024L
-        const val STREAM_WINDOW_BYTES: Int = 256 * 1024
         const val MAX_SCANNED_GZIP_MEMBERS: Int = 1024
         const val DESCRIPTOR_STRIDE_BYTES: Long = 16L
 

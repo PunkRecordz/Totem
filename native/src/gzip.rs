@@ -17,7 +17,7 @@ pub unsafe extern "C" fn scan_gzip_members(
     let out_slice = unsafe { core::slice::from_raw_parts_mut(out_offsets, max_out) };
 
     #[cfg(target_arch = "x86_64")]
-    let (mut count, mut offset) = if is_x86_feature_detected!("avx2") {
+    let (mut count, mut offset) = if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("bmi1") {
         unsafe { scan_gzip_members_avx2(slice, out_slice) }
     } else {
         (0, 0)
@@ -57,7 +57,7 @@ fn is_valid_gzip_header_at(slice: &[u8], candidate: usize) -> bool {
 }
 
 #[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
+#[target_feature(enable = "avx2,bmi1")]
 fn scan_gzip_members_avx2(slice: &[u8], out_offsets: &mut [i64]) -> (usize, usize) {
     use crate::simd::load_u8x32;
     use core::arch::x86_64::*;
@@ -67,11 +67,17 @@ fn scan_gzip_members_avx2(slice: &[u8], out_offsets: &mut [i64]) -> (usize, usiz
     let mut count = 0;
     let mut offset = 0;
     let target = _mm256_set1_epi8(0x1F_i8);
+    let target_8b = _mm256_set1_epi8(0x8B_u8 as i8);
 
     while offset + 32 + 18 <= len && count < max_out {
-        let chunk_bytes = slice[offset..offset + 32].first_chunk::<32>().unwrap();
-        let chunk = load_u8x32(chunk_bytes);
-        let cmp = _mm256_cmpeq_epi8(chunk, target);
+        let chunk0_bytes = slice[offset..offset + 32].first_chunk::<32>().unwrap();
+        let chunk1_bytes = slice[offset + 1..offset + 33].first_chunk::<32>().unwrap();
+        let chunk0 = load_u8x32(chunk0_bytes);
+        let chunk1 = load_u8x32(chunk1_bytes);
+        let cmp = _mm256_and_si256(
+            _mm256_cmpeq_epi8(chunk0, target),
+            _mm256_cmpeq_epi8(chunk1, target_8b),
+        );
         let mut mask = _mm256_movemask_epi8(cmp) as u32;
 
         while mask != 0 && count < max_out {
