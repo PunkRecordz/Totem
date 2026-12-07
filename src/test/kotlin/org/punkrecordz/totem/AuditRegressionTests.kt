@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test
 import org.punkrecordz.totem.anvil.AnvilRegionBufferPool
 import org.punkrecordz.totem.anvil.AnvilRegionFile
 import org.punkrecordz.totem.io.allocateUninitialized
+import org.punkrecordz.totem.io.compression.CompressionScratch
 import org.punkrecordz.totem.io.compression.GzipCompression
 import org.punkrecordz.totem.io.compression.ZlibCompression
 import org.punkrecordz.totem.tag.Tags
@@ -229,6 +230,38 @@ class AuditRegressionTests {
                 assertEquals("replacement", name)
                 assertEquals(77, tag.getInt("Small"))
             }
+        }
+    }
+
+    @Test
+    fun testEmptyGzipSliceListsScratchLimitAndRegionBufferPoolTrim() {
+        val gzip = GzipCompression(level = 1)
+        Arena.ofConfined().use { arena ->
+            val emptySegment = MemorySegment.ofArray(ByteArray(0))
+            val expectedEmptyGzip = gzip.compress(emptySegment, arena).toArray(ValueLayout.JAVA_BYTE)
+            assertTrue(expectedEmptyGzip.isNotEmpty())
+
+            val fromEmptyList = gzip.compress(emptyList(), arena)
+            val fromMultipleEmpty = gzip.compress(listOf(emptySegment, emptySegment), arena)
+            assertContentEquals(expectedEmptyGzip, fromEmptyList.toArray(ValueLayout.JAVA_BYTE))
+            assertContentEquals(expectedEmptyGzip, fromMultipleEmpty.toArray(ValueLayout.JAVA_BYTE))
+            assertEquals(0L, gzip.decompress(fromEmptyList, arena).byteSize())
+            assertEquals(0L, gzip.decompress(fromMultipleEmpty, arena).byteSize())
+        }
+
+        assertFailsWith<IllegalArgumentException> {
+            CompressionScratch.get().stageHeapInput(CompressionScratch.MAX_OUTPUT_CAPACITY_BYTES + 1L)
+        }
+
+        McaTestFixture.withTempDirectory("totem_pool_trim_") { directory ->
+            val mcaFile = directory.resolve("r.trim.mca").toFile()
+            AnvilRegionBufferPool.clear()
+            AnvilRegionFile(mcaFile, writeMode = true).use { writer ->
+                writer.writeChunk(0, 0, "c", Tags.compound { putInt("K", 1) })
+            }
+            assertTrue(AnvilRegionBufferPool.pooledBytes() > 0L)
+            AnvilRegionBufferPool.trimIdleAndOverBudget(idleTtlNanos = 0L, nowNanos = System.nanoTime() + 1L)
+            assertEquals(0L, AnvilRegionBufferPool.pooledBytes())
         }
     }
 

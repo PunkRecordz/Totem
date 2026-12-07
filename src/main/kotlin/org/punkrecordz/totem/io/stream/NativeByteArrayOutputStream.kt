@@ -1,94 +1,55 @@
 package org.punkrecordz.totem.io.stream
 
 import org.punkrecordz.totem.io.MemoryLayouts
-import org.punkrecordz.totem.io.allocateUninitialized
 import java.lang.foreign.Arena
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
-import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 
 class NativeByteArrayOutputStream(
     val arena: Arena,
-    private val channel: FileChannel? = null,
+    channel: FileChannel? = null,
 ) {
 
-    private val chunkSize = 4 * 1024 * 1024L
-    private val chunks = mutableListOf<MemorySegment>()
+    private val storage = NativeOutputStorage(arena, channel)
 
-    private val initialMapSize = 128 * 1024 * 1024L
-    private val singleByte = ByteBuffer.allocate(1)
-    private var currentSegment: MemorySegment
-    private var position = 0L
-
-    private var remapCount = 0
-
-    var totalWritten = 0L
-        private set
-
-    init {
-        if (channel != null) {
-            singleByte.clear()
-            channel.write(singleByte, initialMapSize - 1)
-
-            currentSegment = channel.map(FileChannel.MapMode.READ_WRITE, 0L, initialMapSize, arena)
-        } else {
-            currentSegment = arena.allocateUninitialized(chunkSize)
-        }
-    }
+    val totalWritten: Long
+        get() = storage.totalWritten
 
     fun writeByte(value: Byte) {
-        ensureCapacity(1L)
-
-        currentSegment.set(ValueLayout.JAVA_BYTE, position, value)
-
-        position++
-        totalWritten++
+        storage.ensureCapacity(1L)
+        storage.currentSegment.set(ValueLayout.JAVA_BYTE, storage.position, value)
+        storage.advance(1L)
     }
 
     fun writeShort(value: Short) {
-        ensureCapacity(2L)
-
-        currentSegment.set(MemoryLayouts.SHORT, position, value)
-
-        position += 2L
-        totalWritten += 2L
+        storage.ensureCapacity(2L)
+        storage.currentSegment.set(MemoryLayouts.SHORT, storage.position, value)
+        storage.advance(2L)
     }
 
     fun writeInt(value: Int) {
-        ensureCapacity(4L)
-
-        currentSegment.set(MemoryLayouts.INT, position, value)
-
-        position += 4L
-        totalWritten += 4L
+        storage.ensureCapacity(4L)
+        storage.currentSegment.set(MemoryLayouts.INT, storage.position, value)
+        storage.advance(4L)
     }
 
     fun writeLong(value: Long) {
-        ensureCapacity(8L)
-
-        currentSegment.set(MemoryLayouts.LONG, position, value)
-
-        position += 8L
-        totalWritten += 8L
+        storage.ensureCapacity(8L)
+        storage.currentSegment.set(MemoryLayouts.LONG, storage.position, value)
+        storage.advance(8L)
     }
 
     fun writeFloat(value: Float) {
-        ensureCapacity(4L)
-
-        currentSegment.set(MemoryLayouts.FLOAT, position, value)
-
-        position += 4L
-        totalWritten += 4L
+        storage.ensureCapacity(4L)
+        storage.currentSegment.set(MemoryLayouts.FLOAT, storage.position, value)
+        storage.advance(4L)
     }
 
     fun writeDouble(value: Double) {
-        ensureCapacity(8L)
-
-        currentSegment.set(MemoryLayouts.DOUBLE, position, value)
-
-        position += 8L
-        totalWritten += 8L
+        storage.ensureCapacity(8L)
+        storage.currentSegment.set(MemoryLayouts.DOUBLE, storage.position, value)
+        storage.advance(8L)
     }
 
     fun writeByteArray(bytes: ByteArray) {
@@ -108,43 +69,34 @@ class NativeByteArrayOutputStream(
             return
         }
 
-        ensureCapacity(length.toLong())
-
+        storage.ensureCapacity(length.toLong())
         MemorySegment.copy(
             bytes,
             offset,
-            currentSegment,
+            storage.currentSegment,
             ValueLayout.JAVA_BYTE,
-            position,
+            storage.position,
             length,
         )
-
-        position += length.toLong()
-        totalWritten += length.toLong()
+        storage.advance(length.toLong())
     }
 
     fun writeIntArray(elements: IntArray) {
         val size = elements.size
         val byteSize = size.toLong() * 4L
 
-        ensureCapacity(byteSize)
-
-        MemorySegment.copy(elements, 0, currentSegment, MemoryLayouts.INT, position, size)
-
-        position += byteSize
-        totalWritten += byteSize
+        storage.ensureCapacity(byteSize)
+        MemorySegment.copy(elements, 0, storage.currentSegment, MemoryLayouts.INT, storage.position, size)
+        storage.advance(byteSize)
     }
 
     fun writeLongArray(elements: LongArray) {
         val size = elements.size
         val byteSize = size.toLong() * 8L
 
-        ensureCapacity(byteSize)
-
-        MemorySegment.copy(elements, 0, currentSegment, MemoryLayouts.LONG, position, size)
-
-        position += byteSize
-        totalWritten += byteSize
+        storage.ensureCapacity(byteSize)
+        MemorySegment.copy(elements, 0, storage.currentSegment, MemoryLayouts.LONG, storage.position, size)
+        storage.advance(byteSize)
     }
 
     fun writeString(text: String) {
@@ -155,12 +107,10 @@ class NativeByteArrayOutputStream(
 
         val byteLength = MemoryLayouts.stringByteLength(text)
         val totalNeeded = MemoryLayouts.SHORT.byteSize() + byteLength.toLong()
-        ensureCapacity(totalNeeded)
+        storage.ensureCapacity(totalNeeded)
 
-        val writtenBytes = MemoryLayouts.writeString(currentSegment, position, text)
-
-        position += writtenBytes
-        totalWritten += writtenBytes
+        val writtenBytes = MemoryLayouts.writeString(storage.currentSegment, storage.position, text)
+        storage.advance(writtenBytes)
     }
 
     fun writeSegment(
@@ -171,63 +121,15 @@ class NativeByteArrayOutputStream(
             "Segment write length ($length) must be non-negative"
         }
 
-        ensureCapacity(length)
-
-        MemorySegment.copy(segment, 0L, currentSegment, position, length)
-
-        position += length
-        totalWritten += length
+        storage.ensureCapacity(length)
+        MemorySegment.copy(segment, 0L, storage.currentSegment, storage.position, length)
+        storage.advance(length)
     }
 
-    private fun ensureCapacity(needed: Long) {
-        require(needed >= 0L) {
-            "Requested capacity size check ($needed) must be non-negative"
-        }
+    fun toContiguousSegment(targetArena: Arena): MemorySegment =
+        storage.toContiguousSegment(targetArena)
 
-        if (position + needed > currentSegment.byteSize()) {
-            if (channel != null) {
-                val currentSize = currentSegment.byteSize()
-                val newSize = maxOf(currentSize * 2L, position + needed)
-
-                remapCount++
-                if (remapCount > 3) {
-                    System.err.println(
-                        StringBuilder().apply {
-                            append("WARNING: NativeByteArrayOutputStream has remapped the memory-mapped file $remapCount times. ")
-                            append("This can lead to significant virtual memory fragmentation and performance overhead. ")
-                            append("Consider increasing 'initialMapSize' (currently ${initialMapSize / 1024 / 1024}MB) to accommodate large files.")
-                        }.toString(),
-                    )
-                }
-
-                singleByte.clear()
-                channel.write(singleByte, newSize - 1)
-
-                currentSegment = channel.map(FileChannel.MapMode.READ_WRITE, 0L, newSize, arena)
-            } else {
-                chunks.add(currentSegment.asSlice(0L, position))
-
-                val nextCapacity = maxOf(chunkSize, needed)
-                currentSegment = arena.allocateUninitialized(nextCapacity)
-                position = 0L
-            }
-        }
-    }
-
-    fun toContiguousSegment(targetArena: Arena): MemorySegment {
-        val result = targetArena.allocateUninitialized(totalWritten)
-        var offset = 0L
-
-        for (chunk in chunks) {
-            MemorySegment.copy(chunk, 0L, result, offset, chunk.byteSize())
-            offset += chunk.byteSize()
-        }
-
-        if (position > 0) {
-            MemorySegment.copy(currentSegment, 0L, result, offset, position)
-        }
-
-        return result
-    }
+    fun toSegmentSlices(): List<MemorySegment> =
+        storage.toSegmentSlices()
 
 }

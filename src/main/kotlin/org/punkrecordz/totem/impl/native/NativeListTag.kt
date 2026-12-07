@@ -105,83 +105,42 @@ value class NativeListTag<T : Tag>(
     override fun listIterator(index: Int): MutableListIterator<T> {
         val typeId = segment.get(MemoryLayouts.BYTE, 0L).toInt()
         val protocol = ProtocolRegistry.getOrThrow(typeId)
-        val fixedElementSize = protocol.fixedSize
-        val headerSize = MemoryLayouts.BYTE.byteSize() + MemoryLayouts.INT.byteSize()
-
-        val count = size
-        val offsets = LongArray(count)
-        var offset = headerSize
-        for (elementIndex in 0 until count) {
-            offsets[elementIndex] = offset
-            offset += fixedElementSize ?: protocol.calculateSize(segment, offset)
-        }
-
-        return object : MutableListIterator<T> {
-            private var cursor = index
-
-            override fun hasNext(): Boolean = cursor < count
-
-            override fun next(): T {
-                if (cursor >= count) throw NoSuchElementException()
-                @Suppress("UNCHECKED_CAST")
-                return protocol.read(segment, offsets[cursor++]) as T
-            }
-
-            override fun hasPrevious(): Boolean = cursor > 0
-
-            override fun previous(): T {
-                if (cursor <= 0) throw NoSuchElementException()
-                @Suppress("UNCHECKED_CAST")
-                return protocol.read(segment, offsets[--cursor]) as T
-            }
-
-            override fun nextIndex(): Int = cursor
-            override fun previousIndex(): Int = cursor - 1
-
-            override fun add(element: T) =
-                throw UnsupportedOperationException("NativeListTag is an immutable view over a MemorySegment and cannot be modified.")
-
-            override fun remove() =
-                throw UnsupportedOperationException("NativeListTag is an immutable view over a MemorySegment and cannot be modified.")
-
-            override fun set(element: T) =
-                throw UnsupportedOperationException("NativeListTag is an immutable view over a MemorySegment and cannot be modified.")
-        }
+        return NativeListIterator(segment, protocol, size, index)
     }
 
-    override fun subList(fromIndex: Int, toIndex: Int): MutableList<T> {
-        throw UnsupportedOperationException("NativeListTag is an immutable view over a MemorySegment and cannot be modified.")
-    }
+    override fun subList(
+        fromIndex: Int,
+        toIndex: Int,
+    ): MutableList<T> = immutableMutationError()
 
-    override fun add(element: T): Boolean =
-        throw UnsupportedOperationException("NativeListTag is an immutable view over a MemorySegment and cannot be modified.")
+    override fun add(element: T): Boolean = immutableMutationError()
 
-    override fun add(index: Int, element: T) =
-        throw UnsupportedOperationException("NativeListTag is an immutable view over a MemorySegment and cannot be modified.")
+    override fun add(
+        index: Int,
+        element: T,
+    ): Unit = immutableMutationError()
 
-    override fun addAll(index: Int, elements: Collection<T>): Boolean =
-        throw UnsupportedOperationException("NativeListTag is an immutable view over a MemorySegment and cannot be modified.")
+    override fun addAll(
+        index: Int,
+        elements: Collection<T>,
+    ): Boolean = immutableMutationError()
 
-    override fun addAll(elements: Collection<T>): Boolean =
-        throw UnsupportedOperationException("NativeListTag is an immutable view over a MemorySegment and cannot be modified.")
+    override fun addAll(elements: Collection<T>): Boolean = immutableMutationError()
 
-    override fun clear() =
-        throw UnsupportedOperationException("NativeListTag is an immutable view over a MemorySegment and cannot be modified.")
+    override fun clear(): Unit = immutableMutationError()
 
-    override fun remove(element: T): Boolean =
-        throw UnsupportedOperationException("NativeListTag is an immutable view over a MemorySegment and cannot be modified.")
+    override fun remove(element: T): Boolean = immutableMutationError()
 
-    override fun removeAt(index: Int): T =
-        throw UnsupportedOperationException("NativeListTag is an immutable view over a MemorySegment and cannot be modified.")
+    override fun removeAt(index: Int): T = immutableMutationError()
 
-    override fun removeAll(elements: Collection<T>): Boolean =
-        throw UnsupportedOperationException("NativeListTag is an immutable view over a MemorySegment and cannot be modified.")
+    override fun removeAll(elements: Collection<T>): Boolean = immutableMutationError()
 
-    override fun retainAll(elements: Collection<T>): Boolean =
-        throw UnsupportedOperationException("NativeListTag is an immutable view over a MemorySegment and cannot be modified.")
+    override fun retainAll(elements: Collection<T>): Boolean = immutableMutationError()
 
-    override fun set(index: Int, element: T): T =
-        throw UnsupportedOperationException("NativeListTag is an immutable view over a MemorySegment and cannot be modified.")
+    override fun set(
+        index: Int,
+        element: T,
+    ): T = immutableMutationError()
 
     override fun pin(): ListTag<T> {
         val newList = mutableListOf<T>()
@@ -193,5 +152,8 @@ value class NativeListTag<T : Tag>(
     }
 
     override fun copy(): ListTag<T> = pin()
+
+    private fun immutableMutationError(): Nothing =
+        throw UnsupportedOperationException("NativeListTag is an immutable view over a MemorySegment and cannot be modified.")
 
 }

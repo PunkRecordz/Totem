@@ -2,14 +2,13 @@ package org.punkrecordz.totem
 
 import org.punkrecordz.totem.codec.CompoundProtocol
 import org.punkrecordz.totem.codec.ProtocolRegistry
+import org.punkrecordz.totem.impl.native.NativeRootCompoundTag
 import org.punkrecordz.totem.io.FileChannelIo
 import org.punkrecordz.totem.io.MemoryLayouts
 import org.punkrecordz.totem.io.allocateUninitialized
 import org.punkrecordz.totem.io.compression.Compression
+import org.punkrecordz.totem.io.compression.CompressionScratch
 import org.punkrecordz.totem.io.compression.CompressionType
-import org.punkrecordz.totem.io.stream.BinaryTagWriter
-import org.punkrecordz.totem.io.stream.NativeBinaryTagWriter
-import org.punkrecordz.totem.io.stream.NativeByteArrayOutputStream
 import org.punkrecordz.totem.tag.CompoundTag
 import org.punkrecordz.totem.tag.TagType
 import org.punkrecordz.totem.tag.contract.Tag
@@ -22,15 +21,42 @@ import java.nio.file.StandardOpenOption
 
 internal object TotemTagIo {
 
+    fun parseRootCompound(nbtSegment: MemorySegment): Pair<String, CompoundTag> {
+        val rootTypeId = nbtSegment.get(MemoryLayouts.BYTE, 0L).toInt()
+        require(rootTypeId == TagType.COMPOUND.id) {
+            "Expected root Compound tag (${TagType.COMPOUND.id}), but found ID: $rootTypeId"
+        }
+
+        val nameLength = nbtSegment.get(MemoryLayouts.SHORT, 1L).toInt() and 0xFFFF
+        val headerSize = MemoryLayouts.BYTE.byteSize() + MemoryLayouts.SHORT.byteSize() + nameLength
+
+        require(nbtSegment.byteSize() >= headerSize) {
+            "NBT segment size (${nbtSegment.byteSize()}) is smaller than root header ($headerSize)"
+        }
+
+        val rootName = MemoryLayouts.readString(nbtSegment, 1L)
+        val contentSegment = nbtSegment.asSlice(headerSize)
+        val rootTag = CompoundProtocol.read(contentSegment, 0L)
+
+        return rootName to NativeRootCompoundTag(nbtSegment, rootName, rootTag)
+    }
+
+    fun detectCompression(segment: MemorySegment): Compression {
+        if (segment.byteSize() < 2L) return CompressionType.NONE
+
+        return when (segment.get(MemoryLayouts.SHORT, 0L).toInt() and 0xFFFF) {
+            0x1F8B -> CompressionType.GZIP
+            0x7801, 0x785E, 0x789C, 0x78DA -> CompressionType.ZLIB
+            else -> CompressionType.NONE
+        }
+    }
+
     fun loadRootFromFile(
         path: Path,
         arena: Arena,
         compression: Compression?,
-    ): Pair<String, CompoundTag> = Arena.ofConfined().use { mapArena ->
-        val mappedSegment = mapFileReadOnly(path, mapArena)
-        val nbtSegment = decompressMappedSegment(mappedSegment, mapArena, arena, compression)
-
-        Totem.parseRootCompound(nbtSegment)
+    ): Pair<String, CompoundTag> = loadDecompressedFile(path, arena, compression) { nbtSegment ->
+        parseRootCompound(nbtSegment)
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -38,65 +64,37 @@ internal object TotemTagIo {
         path: Path,
         arena: Arena,
         compression: Compression?,
-    ): T = Arena.ofConfined().use { mapArena ->
-        val mappedSegment = mapFileReadOnly(path, mapArena)
-        val nbtSegment = decompressMappedSegment(mappedSegment, mapArena, arena, compression)
+    ): T = loadDecompressedFile(path, arena, compression) { nbtSegment ->
         val rootTypeId = nbtSegment.get(MemoryLayouts.BYTE, 0L).toInt()
         val protocol = ProtocolRegistry.getOrThrow(rootTypeId)
 
         protocol.read(nbtSegment, MemoryLayouts.BYTE.byteSize()) as T
     }
 
-    fun writeDsl(
+    private inline fun <R> loadDecompressedFile(
         path: Path,
-        rootName: String?,
-        compression: Compression,
-        block: BinaryTagWriter.() -> Unit,
-    ) {
-        if (compression === CompressionType.NONE) {
-            val channel = FileChannel.open(
-                path,
-                StandardOpenOption.CREATE,
-                StandardOpenOption.WRITE,
-                StandardOpenOption.READ,
-                StandardOpenOption.TRUNCATE_EXISTING,
-            )
+        targetArena: Arena,
+        compression: Compression?,
+        consume: (MemorySegment) -> R,
+    ): R {
+        FileChannel.open(path, StandardOpenOption.READ).use { readChannel ->
+            val fileSize = readChannel.size()
+            if (fileSize in 1L..CompressionScratch.MAX_OUTPUT_CAPACITY_BYTES) {
+                val readBuffer = CompressionScratch.get().acquireFileReadBuffer(fileSize)
+                val bytesRead = FileChannelIo.readSegmentUpTo(readChannel, 0L, readBuffer, fileSize)
+                val sourceSegment = readBuffer.asSlice(0L, bytesRead)
+                val nbtSegment = decompressLoadedSegment(sourceSegment, targetArena, compression)
 
-            channel.use { activeChannel ->
-                val totalWritten = Arena.ofConfined().use { temporaryArena ->
-                    val outputStream = NativeByteArrayOutputStream(temporaryArena, activeChannel)
-                    buildDsl(outputStream, rootName, block)
-                    outputStream.totalWritten
-                }
-                activeChannel.truncate(totalWritten)
+                return consume(nbtSegment)
             }
-        } else {
-            Arena.ofConfined().use { temporaryArena ->
-                val outputStream = NativeByteArrayOutputStream(temporaryArena, null)
-                buildDsl(outputStream, rootName, block)
 
-                val uncompressedSegment = outputStream.toContiguousSegment(temporaryArena)
-                val compressedSegment = compression.compress(uncompressedSegment, temporaryArena)
-                writeSegmentToFile(path, compressedSegment)
+            return Arena.ofConfined().use { mapArena ->
+                val mappedSegment = readChannel.map(FileChannel.MapMode.READ_ONLY, 0L, fileSize, mapArena)
+                val nbtSegment = decompressLoadedSegment(mappedSegment, targetArena, compression)
+
+                consume(nbtSegment)
             }
         }
-    }
-
-    private inline fun buildDsl(
-        outputStream: NativeByteArrayOutputStream,
-        rootName: String?,
-        block: BinaryTagWriter.() -> Unit,
-    ) {
-        val writer = NativeBinaryTagWriter(outputStream)
-
-        outputStream.writeByte(TagType.COMPOUND.id.toByte())
-        if (rootName != null) {
-            outputStream.writeString(rootName)
-        } else {
-            outputStream.writeShort(0)
-        }
-        writer.block()
-        outputStream.writeByte(TagType.END.id.toByte())
     }
 
     fun writeUncompressedCompound(
@@ -116,7 +114,7 @@ internal object TotemTagIo {
         arena: Arena,
         compression: Compression?,
     ): T {
-        val activeCompression = compression ?: Totem.detectCompression(segment)
+        val activeCompression = compression ?: detectCompression(segment)
         val nbtSegment = activeCompression.decompress(segment, arena)
 
         val rootTypeId = nbtSegment.get(MemoryLayouts.BYTE, 0L).toInt()
@@ -153,43 +151,14 @@ internal object TotemTagIo {
         saveTag(tag, arena, compression).toArray(ValueLayout.JAVA_BYTE)
     }
 
-    fun mapFileReadOnly(
-        path: Path,
-        arena: Arena,
-    ): MemorySegment = FileChannel.open(path, StandardOpenOption.READ).use { activeChannel ->
-        activeChannel.map(FileChannel.MapMode.READ_ONLY, 0L, activeChannel.size(), arena)
-    }
-
-    fun writeSegmentToFile(
-        path: Path,
-        segment: MemorySegment,
-    ) {
-        FileChannel.open(
-            path,
-            StandardOpenOption.CREATE,
-            StandardOpenOption.WRITE,
-            StandardOpenOption.TRUNCATE_EXISTING,
-        ).use { activeChannel ->
-            FileChannelIo.writeSegmentFullyAt(
-                fileChannel = activeChannel,
-                fileOffset = 0L,
-                sourceSegment = segment,
-                bufferOffset = 0L,
-                byteCount = segment.byteSize(),
-                description = "NBT file payload",
-            )
-        }
-    }
-
-    private fun decompressMappedSegment(
-        mappedSegment: MemorySegment,
-        mapArena: Arena,
+    private fun decompressLoadedSegment(
+        sourceSegment: MemorySegment,
         targetArena: Arena,
         compression: Compression?,
     ): MemorySegment {
-        val activeCompression = compression ?: Totem.detectCompression(mappedSegment)
-        val decompressedSegment = activeCompression.decompress(mappedSegment, targetArena)
-        if (decompressedSegment.scope() != mapArena.scope()) {
+        val activeCompression = compression ?: detectCompression(sourceSegment)
+        val decompressedSegment = activeCompression.decompress(sourceSegment, targetArena)
+        if (decompressedSegment !== sourceSegment) {
             return decompressedSegment
         }
 

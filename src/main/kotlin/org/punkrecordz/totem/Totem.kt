@@ -10,7 +10,6 @@ import org.punkrecordz.totem.io.compression.CompressionType
 import org.punkrecordz.totem.io.inspect.NbtHeaderInspector
 import org.punkrecordz.totem.io.stream.BinaryTagWriter
 import org.punkrecordz.totem.tag.CompoundTag
-import org.punkrecordz.totem.tag.TagType
 import org.punkrecordz.totem.tag.contract.Tag
 import java.io.File
 import java.io.InputStream
@@ -69,35 +68,11 @@ object Totem {
         maxUncompressedBytes: Long = 256 * 1024L,
     ): Pair<String, CompoundTag> = NbtHeaderInspector.inspect(segment, arena, maxUncompressedBytes)
 
-    internal fun parseRootCompound(nbtSegment: MemorySegment): Pair<String, CompoundTag> {
-        val rootTypeId = nbtSegment.get(MemoryLayouts.BYTE, 0L).toInt()
-        require(rootTypeId == TagType.COMPOUND.id) {
-            "Expected root Compound tag (${TagType.COMPOUND.id}), but found ID: $rootTypeId"
-        }
+    internal fun parseRootCompound(nbtSegment: MemorySegment): Pair<String, CompoundTag> =
+        TotemTagIo.parseRootCompound(nbtSegment)
 
-        val nameLength = nbtSegment.get(MemoryLayouts.SHORT, 1L).toInt() and 0xFFFF
-        val headerSize = MemoryLayouts.BYTE.byteSize() + MemoryLayouts.SHORT.byteSize() + nameLength
-
-        require(nbtSegment.byteSize() >= headerSize) {
-            "NBT segment size (${nbtSegment.byteSize()}) is smaller than root header ($headerSize)"
-        }
-
-        val rootName = MemoryLayouts.readString(nbtSegment, 1L)
-        val contentSegment = nbtSegment.asSlice(headerSize)
-        val rootTag = CompoundProtocol.read(contentSegment, 0L)
-
-        return rootName to NativeRootCompoundTag(nbtSegment, rootName, rootTag)
-    }
-
-    internal fun detectCompression(segment: MemorySegment): Compression {
-        if (segment.byteSize() < 2L) return CompressionType.NONE
-
-        return when (segment.get(MemoryLayouts.SHORT, 0L).toInt() and 0xFFFF) {
-            0x1F8B -> CompressionType.GZIP
-            0x7801, 0x785E, 0x789C, 0x78DA -> CompressionType.ZLIB
-            else -> CompressionType.NONE
-        }
-    }
+    internal fun detectCompression(segment: MemorySegment): Compression =
+        TotemTagIo.detectCompression(segment)
 
     fun save(
         name: String,
@@ -136,19 +111,14 @@ object Totem {
         root: CompoundTag,
         path: Path,
         compression: Compression = CompressionType.NONE,
-    ) {
-        Arena.ofConfined().use { arena ->
-            val segment = save(name, root, arena, compression)
-            TotemTagIo.writeSegmentToFile(path, segment)
-        }
-    }
+    ) = TotemFileIo.saveCompoundToPath(name, root, path, compression)
 
     fun write(
         path: Path,
         rootName: String? = null,
         compression: Compression = CompressionType.NONE,
         block: BinaryTagWriter.() -> Unit,
-    ) = TotemTagIo.writeDsl(path, rootName, compression, block)
+    ) = TotemFileIo.writeDsl(path, rootName, compression, block)
 
     fun saveToByteArray(
         name: String,
@@ -194,7 +164,7 @@ object Totem {
         compression: Compression = CompressionType.NONE,
     ) {
         Arena.ofConfined().use { arena ->
-            TotemTagIo.writeSegmentToFile(path, saveTag(tag, arena, compression))
+            TotemFileIo.writeSegmentToFile(path, saveTag(tag, arena, compression))
         }
     }
 
