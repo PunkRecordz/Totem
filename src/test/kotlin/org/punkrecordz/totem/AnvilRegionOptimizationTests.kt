@@ -240,4 +240,44 @@ class AnvilRegionOptimizationTests {
         }
     }
 
+    @Test
+    fun testSequentialBufferedWriteOverflowBeyond16MiB() {
+        McaTestFixture.withTempDirectory("totem_overflow_16mb_") { directory ->
+            val mcaPath = directory.resolve("r.overflow16.mca")
+            val random = Random(123456789L)
+
+            AnvilRegionFile(mcaPath.toFile(), writeMode = true).use { writer ->
+                for (chunkIndex in 0 until 22) {
+                    val incompressibleBytes = ByteArray(800_000).also { bytes ->
+                        random.nextBytes(bytes)
+                        bytes[0] = chunkIndex.toByte()
+                    }
+                    writer.writeChunk(
+                        chunkIndex and 31,
+                        chunkIndex ushr 5,
+                        "Large",
+                        Tags.compound {
+                            putInt("ChunkId", chunkIndex)
+                            put("Blob", Tags.byteArray(incompressibleBytes))
+                        },
+                    )
+                }
+
+                assertEquals(0, writer.readChunkTransient(0, 0)?.second?.getInt("ChunkId"))
+                assertEquals(21, writer.readChunkTransient(21, 0)?.second?.getInt("ChunkId"))
+            }
+
+            assertTrue(Files.size(mcaPath) > 16L * 1024L * 1024L)
+
+            AnvilRegionFile(mcaPath.toFile(), writeMode = false).use { reader ->
+                assertEquals(22, reader.listChunks().size)
+                for (chunkIndex in 0 until 22) {
+                    val (_, chunk) = assertNotNull(reader.readChunkTransient(chunkIndex and 31, chunkIndex ushr 5))
+                    assertEquals(chunkIndex, chunk.getInt("ChunkId"))
+                    assertEquals(chunkIndex.toByte(), chunk.getByteArray("Blob")!![0])
+                }
+            }
+        }
+    }
+
 }

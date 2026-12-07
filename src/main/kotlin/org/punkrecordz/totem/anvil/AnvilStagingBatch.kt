@@ -1,5 +1,6 @@
 package org.punkrecordz.totem.anvil
 
+import org.punkrecordz.totem.ffi.TotemAnvilCodecSys
 import org.punkrecordz.totem.ffi.TotemCodecSys
 import java.lang.foreign.Arena
 import java.lang.foreign.MemorySegment
@@ -101,8 +102,6 @@ internal class AnvilStagingBatch(
             return
         }
 
-        val oversizedChunks = ArrayList<Int>()
-
         try {
             compress()
             val framedSegment = checkNotNull(slotsBuffer) { "Staging slots buffer missing after compression." }.segment
@@ -110,25 +109,15 @@ internal class AnvilStagingBatch(
                 "Native parallel chunk framing of $stagedCount staged chunks failed with status $compactedBytes"
             }
 
-            var frameOffset = 0L
-            for (slot in 0 until stagedCount) {
-                val sectorCount = sectorCountSegment.getAtIndex(ValueLayout.JAVA_INT, slot.toLong())
-                if (sectorCount <= 0) {
-                    oversizedChunks.add(chunkIndices[slot])
-                    continue
-                }
-
-                val frameBytes = sectorCount.toLong() * AnvilSectorTable.SECTOR_SIZE
-                commit(chunkIndices[slot], framedSegment.asSlice(frameOffset, frameBytes))
-                frameOffset += frameBytes
-            }
+            AnvilStagingCommitter.emitFramedChunks(
+                stagedCount = stagedCount,
+                chunkIndices = chunkIndices,
+                sectorCountSegment = sectorCountSegment,
+                framedSegment = framedSegment,
+                commit = commit,
+            )
         } finally {
             discard()
-        }
-
-        require(oversizedChunks.isEmpty()) {
-            val coordinates = oversizedChunks.joinToString { chunkIndex -> "(${chunkIndex and 31}, ${chunkIndex ushr 5})" }
-            "Chunks $coordinates compress beyond the Anvil limit of ${AnvilChunkEncodeScratch.MAX_CHUNK_SECTORS} sectors and were not written."
         }
     }
 
@@ -151,7 +140,7 @@ internal class AnvilStagingBatch(
     }
 
     private fun frameInto(slots: PooledRegionBuffer): Long = try {
-        TotemCodecSys.frameChunks(
+        TotemAnvilCodecSys.frameChunks(
             compressionLevel,
             descriptorSegment,
             stagedCount,
@@ -181,7 +170,7 @@ internal class AnvilStagingBatch(
     }
 
     private fun estimateSlotBytes(): Long =
-        stagedBytes + stagedBytes / 512L + stagedCount * 2L * AnvilSectorTable.SECTOR_SIZE
+        maxOf(4L * 1024L * 1024L, stagedBytes / 3L + stagedCount.toLong() * AnvilSectorTable.SECTOR_SIZE)
 
     private fun alignUp(offset: Long): Long = (offset + ALIGNMENT_BYTES - 1L) and (ALIGNMENT_BYTES - 1L).inv()
 

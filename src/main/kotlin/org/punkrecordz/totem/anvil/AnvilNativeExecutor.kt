@@ -16,7 +16,12 @@ internal object AnvilNativeExecutor {
     private val threadSequence: AtomicInteger = AtomicInteger(1)
 
     val executor: ExecutorService by lazy {
-        val maxWorkers = maxOf(2, Runtime.getRuntime().availableProcessors())
+        val defaultWorkers = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 8)
+        val maxWorkers = System.getProperty("totem.parallelism")
+            ?.toIntOrNull()
+            ?.coerceIn(1, 64)
+            ?: defaultWorkers
+
         ThreadPoolExecutor(
             maxWorkers,
             maxWorkers,

@@ -2,6 +2,7 @@ package org.punkrecordz.totem.anvil
 
 import org.punkrecordz.totem.TotemTagIo
 import org.punkrecordz.totem.codec.CompoundProtocol
+import org.punkrecordz.totem.ffi.TotemAnvilCodecSys
 import org.punkrecordz.totem.ffi.TotemCodecSys
 import org.punkrecordz.totem.impl.native.NativeRootCompoundTag
 import org.punkrecordz.totem.io.FileChannelIo
@@ -11,20 +12,13 @@ import org.punkrecordz.totem.tag.CompoundTag
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
 import java.lang.ref.Reference
-import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 
 internal class AnvilChunkEncodeScratch {
 
-    private var writeNbtSegment: MemorySegment =
-        CompressionScratch.allocateAligned(INITIAL_NBT_CAPACITY_BYTES)
-
-    private var writeNbtByteBuffer: ByteBuffer = writeNbtSegment.asByteBuffer()
-
-    private var sectorPayloadSegment: MemorySegment =
-        CompressionScratch.allocateAligned(INITIAL_SECTOR_PAYLOAD_CAPACITY_BYTES)
-
-    private var sectorPayloadByteBuffer: ByteBuffer = sectorPayloadSegment.asByteBuffer()
+    private val writeNbtScratch = GrowableScratchBuffer(INITIAL_NBT_CAPACITY_BYTES, MAX_RETAINED_SCRATCH_BYTES)
+    private val sectorPayloadScratch =
+        GrowableScratchBuffer(INITIAL_SECTOR_PAYLOAD_CAPACITY_BYTES, MAX_RETAINED_SCRATCH_BYTES)
 
     fun serializeCompound(
         rootName: String,
@@ -43,10 +37,18 @@ internal class AnvilChunkEncodeScratch {
             "Serialized chunk NBT size ($totalNbtBytes bytes) exceeds Int.MAX_VALUE"
         }
 
-        val targetSegment = acquireWriteNbtSegment(totalNbtBytes)
+        val targetSegment = writeNbtScratch.acquire(totalNbtBytes)
         TotemTagIo.writeUncompressedCompound(targetSegment, rootName, tag, contentSize)
 
         return targetSegment.asSlice(0L, totalNbtBytes)
+    }
+
+    fun stageNativeSource(source: MemorySegment): MemorySegment {
+        val byteSize = source.byteSize()
+        val stagedSource = writeNbtScratch.acquire(byteSize)
+        MemorySegment.copy(source, 0L, stagedSource, 0L, byteSize)
+
+        return stagedSource.asSlice(0L, byteSize)
     }
 
     fun encodeCompoundToFramedSectors(
@@ -67,17 +69,17 @@ internal class AnvilChunkEncodeScratch {
         val nativeSource = when {
             uncompressedNbt.isNative && uncompressedNbt.address() != 0L -> uncompressedNbt
             else -> {
-                val stagedSource = acquireWriteNbtSegment(uncompressedBytes)
+                val stagedSource = writeNbtScratch.acquire(uncompressedBytes)
                 MemorySegment.copy(uncompressedNbt, 0L, stagedSource, 0L, uncompressedBytes)
                 stagedSource.asSlice(0L, uncompressedBytes)
             }
         }
 
-        val frameBound = TotemCodecSys.frameBound(uncompressedBytes)
-        val destinationSegment = acquireSectorPayloadSegment(frameBound).asSlice(0L, frameBound)
+        val frameBound = TotemAnvilCodecSys.frameBound(uncompressedBytes)
+        val destinationSegment = sectorPayloadScratch.acquire(frameBound).asSlice(0L, frameBound)
 
         val paddedBytes = try {
-            TotemCodecSys.frameChunk(level, nativeSource, destinationSegment)
+            TotemAnvilCodecSys.frameChunk(level, nativeSource, destinationSegment)
         } finally {
             Reference.reachabilityFence(uncompressedNbt)
             Reference.reachabilityFence(nativeSource)
@@ -107,7 +109,7 @@ internal class AnvilChunkEncodeScratch {
             "Compressed chunk payload of $payloadBytes bytes must be non-empty and fit in $MAX_CHUNK_SECTORS sectors."
         }
 
-        val destinationSegment = acquireSectorPayloadSegment(paddedBytes)
+        val destinationSegment = sectorPayloadScratch.acquire(paddedBytes)
         destinationSegment.set(AnvilSectorTable.BIG_ENDIAN_INT, 0L, (payloadBytes + 1L).toInt())
         destinationSegment.set(ValueLayout.JAVA_BYTE, 4L, compressionCode.toByte())
         MemorySegment.copy(compressedPayload, 0L, destinationSegment, CHUNK_HEADER_BYTES.toLong(), payloadBytes)
@@ -125,11 +127,11 @@ internal class AnvilChunkEncodeScratch {
         val byteBuffer = when {
             framedSectors.isNative && framedSectors.address() != 0L -> framedSectors.asByteBuffer()
             byteSize <= MAX_RETAINED_SCRATCH_BYTES -> {
-                acquireSectorPayloadSegment(byteSize)
-                MemorySegment.copy(framedSectors, 0L, sectorPayloadSegment, 0L, byteSize)
-                sectorPayloadByteBuffer.clear()
-                sectorPayloadByteBuffer.limit(byteSize.toInt())
-                sectorPayloadByteBuffer
+                sectorPayloadScratch.acquire(byteSize)
+                MemorySegment.copy(framedSectors, 0L, sectorPayloadScratch.retainedSegment, 0L, byteSize)
+                sectorPayloadScratch.retainedByteBuffer.clear()
+                sectorPayloadScratch.retainedByteBuffer.limit(byteSize.toInt())
+                sectorPayloadScratch.retainedByteBuffer
             }
             else -> {
                 val transientSegment = CompressionScratch.allocateAligned(byteSize)
@@ -145,12 +147,15 @@ internal class AnvilChunkEncodeScratch {
         fileChannel: FileChannel,
         sectorTable: AnvilSectorTable,
     ) {
-        writeNbtByteBuffer.clear()
-        writeNbtByteBuffer.limit(AnvilSectorTable.HEADER_SIZE)
+        val headerBuffer = writeNbtScratch.retainedByteBuffer
+        headerBuffer.clear()
+        headerBuffer.limit(AnvilSectorTable.HEADER_SIZE)
 
-        val bytesRead = FileChannelIo.readUpTo(fileChannel, 0L, writeNbtByteBuffer)
+        val bytesRead = FileChannelIo.readUpTo(fileChannel, 0L, headerBuffer)
         if (bytesRead >= AnvilSectorTable.HEADER_SIZE.toLong()) {
-            sectorTable.loadFromSegment(writeNbtSegment.asSlice(0L, AnvilSectorTable.HEADER_SIZE.toLong()))
+            sectorTable.loadFromSegment(
+                writeNbtScratch.retainedSegment.asSlice(0L, AnvilSectorTable.HEADER_SIZE.toLong()),
+            )
         }
     }
 
@@ -158,57 +163,12 @@ internal class AnvilChunkEncodeScratch {
         fileChannel: FileChannel,
         sectorTable: AnvilSectorTable,
     ) {
-        sectorTable.writeHeadersToSegment(writeNbtSegment)
-        writeNbtByteBuffer.clear()
-        writeNbtByteBuffer.limit(AnvilSectorTable.HEADER_SIZE)
+        sectorTable.writeHeadersToSegment(writeNbtScratch.retainedSegment)
+        val headerBuffer = writeNbtScratch.retainedByteBuffer
+        headerBuffer.clear()
+        headerBuffer.limit(AnvilSectorTable.HEADER_SIZE)
 
-        FileChannelIo.writeFullyAt(fileChannel, 0L, writeNbtByteBuffer, "Anvil region header")
-    }
-
-    private fun acquireWriteNbtSegment(requiredBytes: Long): MemorySegment {
-        if (requiredBytes <= writeNbtSegment.byteSize()) {
-            return writeNbtSegment
-        }
-        if (requiredBytes > MAX_RETAINED_SCRATCH_BYTES) {
-            return CompressionScratch.allocateAligned(requiredBytes)
-        }
-
-        val grownSegment = CompressionScratch.allocateAligned(
-            growRetainedCapacity(writeNbtSegment.byteSize(), requiredBytes),
-        )
-        writeNbtSegment = grownSegment
-        writeNbtByteBuffer = grownSegment.asByteBuffer()
-
-        return grownSegment
-    }
-
-    private fun acquireSectorPayloadSegment(requiredBytes: Long): MemorySegment {
-        if (requiredBytes <= sectorPayloadSegment.byteSize()) {
-            return sectorPayloadSegment
-        }
-        if (requiredBytes > MAX_RETAINED_SCRATCH_BYTES) {
-            return CompressionScratch.allocateAligned(requiredBytes)
-        }
-
-        val grownSegment = CompressionScratch.allocateAligned(
-            growRetainedCapacity(sectorPayloadSegment.byteSize(), requiredBytes),
-        )
-        sectorPayloadSegment = grownSegment
-        sectorPayloadByteBuffer = grownSegment.asByteBuffer()
-
-        return grownSegment
-    }
-
-    private fun growRetainedCapacity(
-        currentCapacity: Long,
-        requiredBytes: Long,
-    ): Long {
-        var nextCapacity = currentCapacity
-        while (nextCapacity < requiredBytes) {
-            nextCapacity = minOf(MAX_RETAINED_SCRATCH_BYTES, nextCapacity * 2L)
-        }
-
-        return nextCapacity
+        FileChannelIo.writeFullyAt(fileChannel, 0L, headerBuffer, "Anvil region header")
     }
 
     companion object {

@@ -3,37 +3,33 @@ package org.punkrecordz.totem.anvil
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
 import java.nio.ByteOrder
-import java.util.BitSet
 
 internal class AnvilSectorTable {
 
     val offsets: IntArray = IntArray(CHUNK_COUNT)
     val timestamps: IntArray = IntArray(CHUNK_COUNT)
 
-    private val usedSectors: BitSet = BitSet().also { initialSectors ->
-        initialSectors.set(0, HEADER_SECTORS)
-    }
+    private val allocator = AnvilSectorAllocator()
 
-    private var firstFreeSectorHint: Int = HEADER_SECTORS
-
-    fun loadFromSegment(segment: MemorySegment?) {
+    fun loadFromSegment(
+        segment: MemorySegment?,
+        loadForWrite: Boolean = true,
+    ) {
         if (segment == null || segment.byteSize() < HEADER_SIZE.toLong()) {
             return
         }
 
-        for (index in 0 until CHUNK_COUNT) {
-            offsets[index] = segment.get(BIG_ENDIAN_INT, index * 4L)
-            timestamps[index] = segment.get(BIG_ENDIAN_INT, SECTOR_SIZE + index * 4L)
-        }
+        MemorySegment.copy(segment, BIG_ENDIAN_INT, 0L, offsets, 0, CHUNK_COUNT)
 
-        recalculateUsedSectors()
+        if (loadForWrite) {
+            MemorySegment.copy(segment, BIG_ENDIAN_INT, SECTOR_SIZE.toLong(), timestamps, 0, CHUNK_COUNT)
+            allocator.recalculate(offsets)
+        }
     }
 
     fun writeHeadersToSegment(segment: MemorySegment) {
-        for (index in 0 until CHUNK_COUNT) {
-            segment.set(BIG_ENDIAN_INT, index * 4L, offsets[index])
-            segment.set(BIG_ENDIAN_INT, SECTOR_SIZE + index * 4L, timestamps[index])
-        }
+        MemorySegment.copy(offsets, 0, segment, BIG_ENDIAN_INT, 0L, CHUNK_COUNT)
+        MemorySegment.copy(timestamps, 0, segment, BIG_ENDIAN_INT, SECTOR_SIZE.toLong(), CHUNK_COUNT)
     }
 
     fun listPresentChunks(): List<ChunkCoordinate> {
@@ -55,93 +51,80 @@ internal class AnvilSectorTable {
     fun hasAnyChunk(
         firstChunkIndex: Int,
         chunkCount: Int,
-    ): Boolean = (firstChunkIndex until minOf(CHUNK_COUNT, firstChunkIndex + chunkCount)).any { chunkIndex ->
-        offsets[chunkIndex] != 0
+    ): Boolean {
+        val endIndex = minOf(CHUNK_COUNT, firstChunkIndex + chunkCount)
+        for (chunkIndex in firstChunkIndex until endIndex) {
+            if (offsets[chunkIndex] != 0) {
+                return true
+            }
+        }
+
+        return false
+    }
+
+    fun countPresentChunks(
+        firstChunkIndex: Int,
+        chunkCount: Int,
+    ): Int {
+        val endIndex = minOf(CHUNK_COUNT, firstChunkIndex + chunkCount)
+        var count = 0
+        for (chunkIndex in firstChunkIndex until endIndex) {
+            if (offsets[chunkIndex] != 0) {
+                count += 1
+            }
+        }
+
+        return count
+    }
+
+    fun sumSectorBytes(
+        firstChunkIndex: Int,
+        chunkCount: Int,
+    ): Long {
+        val endIndex = minOf(CHUNK_COUNT, firstChunkIndex + chunkCount)
+        var totalSectors = 0L
+        for (chunkIndex in firstChunkIndex until endIndex) {
+            val entry = offsets[chunkIndex]
+            if (entry != 0) {
+                totalSectors += (entry and 0xFF).toLong()
+            }
+        }
+
+        return totalSectors * SECTOR_SIZE.toLong()
     }
 
     fun setChunkEntrySequential(
         chunkIndex: Int,
         sectorOffset: Int,
         requiredSectors: Int,
+        timestampSeconds: Int = currentEpochSeconds(),
     ) {
         check(sectorOffset in HEADER_SECTORS..MAX_SECTOR_OFFSET) {
             "Sequential sector offset $sectorOffset is out of valid Anvil range"
         }
 
         offsets[chunkIndex] = (sectorOffset shl 8) or requiredSectors
-        timestamps[chunkIndex] = currentEpochSeconds()
+        timestamps[chunkIndex] = timestampSeconds
     }
 
     fun allocateChunkSectors(
         chunkIndex: Int,
         requiredSectors: Int,
     ): Int {
-        val previousEntry = offsets[chunkIndex]
-        if (previousEntry != 0) {
-            val previousOffset = previousEntry ushr 8
-            val previousCount = previousEntry and 0xFF
-            if (previousOffset >= HEADER_SECTORS && previousCount > 0) {
-                usedSectors.clear(previousOffset, previousOffset + previousCount)
-                if (previousOffset < firstFreeSectorHint) {
-                    firstFreeSectorHint = previousOffset
-                }
-            }
-        }
+        allocator.releasePrevious(offsets[chunkIndex])
 
-        val newSectorOffset = findFreeSectors(requiredSectors)
+        val newSectorOffset = allocator.allocate(requiredSectors)
         check(newSectorOffset <= MAX_SECTOR_OFFSET) {
             "Allocated sector offset $newSectorOffset exceeds 24-bit Anvil sector limit"
         }
 
         offsets[chunkIndex] = (newSectorOffset shl 8) or requiredSectors
         timestamps[chunkIndex] = currentEpochSeconds()
-        usedSectors.set(newSectorOffset, newSectorOffset + requiredSectors)
-
-        if (newSectorOffset == firstFreeSectorHint) {
-            firstFreeSectorHint = usedSectors.nextClearBit(newSectorOffset + requiredSectors)
-        }
 
         return newSectorOffset
     }
 
-    private fun findFreeSectors(required: Int): Int {
-        var startCheck = maxOf(HEADER_SECTORS, firstFreeSectorHint)
-        var recordedFirstFree = false
-
-        while (true) {
-            val nextClear = usedSectors.nextClearBit(startCheck)
-            if (!recordedFirstFree) {
-                firstFreeSectorHint = nextClear
-                recordedFirstFree = true
-            }
-
-            val nextSet = usedSectors.nextSetBit(nextClear)
-            if (nextSet == -1 || nextSet - nextClear >= required) {
-                return nextClear
-            }
-
-            startCheck = nextSet
-        }
-    }
-
-    private fun recalculateUsedSectors() {
-        usedSectors.clear()
-        usedSectors.set(0, HEADER_SECTORS)
-
-        for (entry in offsets) {
-            if (entry != 0) {
-                val startSector = entry ushr 8
-                val sectorCount = entry and 0xFF
-                if (startSector >= HEADER_SECTORS && sectorCount > 0) {
-                    usedSectors.set(startSector, startSector + sectorCount)
-                }
-            }
-        }
-
-        firstFreeSectorHint = usedSectors.nextClearBit(HEADER_SECTORS)
-    }
-
-    private fun currentEpochSeconds(): Int = (System.currentTimeMillis() / 1000L).toInt()
+    internal fun currentEpochSeconds(): Int = (System.currentTimeMillis() / 1000L).toInt()
 
     companion object {
 

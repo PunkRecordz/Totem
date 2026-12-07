@@ -67,6 +67,55 @@ internal class AnvilRegionAccess(
         AnvilChunkCommitter.commit(lockedState, sectorTable, chunkIndex, framedSectors)
     }
 
+    fun commitCompressedChunk(
+        chunkIndex: Int,
+        compressedChunk: CompressedChunkPayload,
+    ) = write { lockedState ->
+        if (staging?.contains(chunkIndex) == true) {
+            drainStaging(lockedState)
+        }
+
+        when (lockedState) {
+            is AnvilRegionState.SequentialBufferedWrite -> AnvilDirectChunkWriter.writeCompressed(
+                state = lockedState,
+                sectorTable = sectorTable,
+                chunkIndex = chunkIndex,
+                compressionCode = compressedChunk.compressionCode,
+                compressedPayload = compressedChunk.payload,
+            )
+            else -> {
+                val framedSectors = AnvilChunkEncodeScratch.get()
+                    .encodeCompressedToFramedSectors(compressedChunk.compressionCode, compressedChunk.payload)
+                AnvilChunkCommitter.commit(lockedState, sectorTable, chunkIndex, framedSectors)
+            }
+        }
+    }
+
+    fun commitRawChunkNbt(
+        chunkIndex: Int,
+        uncompressedNbt: MemorySegment,
+        compressionLevel: Int,
+    ) = write { lockedState ->
+        if (staging?.contains(chunkIndex) == true) {
+            drainStaging(lockedState)
+        }
+
+        when (lockedState) {
+            is AnvilRegionState.SequentialBufferedWrite -> AnvilDirectChunkWriter.writeRawNbt(
+                state = lockedState,
+                sectorTable = sectorTable,
+                chunkIndex = chunkIndex,
+                uncompressedNbt = uncompressedNbt,
+                compressionLevel = compressionLevel,
+            )
+            else -> {
+                val framedSectors = AnvilChunkEncodeScratch.get()
+                    .encodeRawNbtToFramedSectors(uncompressedNbt, compressionLevel)
+                AnvilChunkCommitter.commit(lockedState, sectorTable, chunkIndex, framedSectors)
+            }
+        }
+    }
+
     fun stageRawChunk(
         chunkIndex: Int,
         uncompressedNbt: MemorySegment,

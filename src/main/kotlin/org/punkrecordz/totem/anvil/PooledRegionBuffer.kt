@@ -16,6 +16,9 @@ internal class PooledRegionBuffer(
     private val cachedByteBuffer: ByteBuffer? =
         if (segment.byteSize() <= Int.MAX_VALUE.toLong()) segment.asByteBuffer() else null
 
+    @Volatile
+    internal var lastReleasedNanos: Long = 0L
+
     val capacityBytes: Long
         get() = segment.byteSize()
 
@@ -79,6 +82,15 @@ internal class PooledRegionBuffer(
         ): PooledRegionBuffer = PooledRegionBuffer(
             segment = arena.allocateUninitialized(byteSize),
             isRecyclable = false,
+            ownedArena = arena,
+        )
+
+        fun recyclable(
+            arena: Arena,
+            byteSize: Long,
+        ): PooledRegionBuffer = PooledRegionBuffer(
+            segment = arena.allocateUninitialized(byteSize),
+            isRecyclable = true,
             ownedArena = arena,
         )
 

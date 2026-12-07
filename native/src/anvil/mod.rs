@@ -1,4 +1,5 @@
 pub mod encode;
+mod encode_batch;
 pub mod frame;
 pub mod inflate;
 

@@ -21,23 +21,56 @@ internal class RegionBufferSizeClass(
         return recycledBuffer
     }
 
-    fun offer(buffer: PooledRegionBuffer) {
+    fun offer(buffer: PooledRegionBuffer): Boolean {
         while (true) {
             val currentCount = availableCount.get()
             if (currentCount >= maxRetained) {
-                return
+                return false
             }
 
             if (availableCount.compareAndSet(currentCount, currentCount + 1)) {
                 availableBuffers.offer(buffer)
-                return
+                return true
             }
         }
     }
 
+    fun trimIdle(cutoffNanos: Long): Int {
+        var evictedCount = 0
+
+        while (true) {
+            val head = availableBuffers.peek() ?: break
+            if (head.lastReleasedNanos > cutoffNanos) {
+                break
+            }
+
+            val polled = poll() ?: break
+            if (polled.lastReleasedNanos <= cutoffNanos) {
+                polled.closeOwnedArena()
+                evictedCount += 1
+            } else {
+                if (!offer(polled)) {
+                    polled.closeOwnedArena()
+                    evictedCount += 1
+                }
+                break
+            }
+        }
+
+        return evictedCount
+    }
+
+    fun trimOne(): Boolean {
+        val polled = poll() ?: return false
+        polled.closeOwnedArena()
+
+        return true
+    }
+
     fun drain() {
-        while (poll() != null) {
-            // drain until empty while keeping availableCount synchronized with polled elements
+        while (true) {
+            val polled = poll() ?: break
+            polled.closeOwnedArena()
         }
     }
 

@@ -158,89 +158,20 @@ object BlockDataCodec {
         entries: ShortArray,
         bitsPerEntry: Int,
         precise: Boolean = false,
-    ): LongArray {
-        require(bitsPerEntry in 1..16) { "bitsPerEntry for ShortArray must be in 1..16, but was $bitsPerEntry" }
-
-        SectionShortBitPacker.tryPackSectionShorts(entries, bitsPerEntry, precise)?.let { fastPacked ->
-            return fastPacked
-        }
-
-        val longsCount = calculatePackedLongCount(entries.size, bitsPerEntry, precise)
-        if (longsCount == 0) return LongArray(0)
-
-        val packed = LongArray(longsCount)
-        TotemBitPackSys.packShortsToLongs(
-            MemorySegment.ofArray(entries),
-            entries.size.toLong(),
-            MemorySegment.ofArray(packed),
-            longsCount.toLong(),
-            bitsPerEntry,
-            precise,
-            bigEndianDestination = false,
-        )
-
-        return packed
-    }
+    ): LongArray = ShortBlockDataCodec.packShorts(entries, bitsPerEntry, precise)
 
     fun unpackShorts(
         longs: LongArray,
         bitsPerEntry: Int,
         count: Int,
         precise: Boolean = false,
-    ): ShortArray {
-        require(count >= 0) { "count must be non-negative, but was $count" }
-        require(bitsPerEntry in 1..16) { "bitsPerEntry for ShortArray must be in 1..16, but was $bitsPerEntry" }
-
-        val unpackedSize = if (precise) count else minOf(longs.size * (64 / bitsPerEntry), count)
-        if (unpackedSize <= 0) return ShortArray(0)
-
-        val unpacked = ShortArray(unpackedSize)
-        TotemBitPackSys.unpackLongsToShorts(
-            MemorySegment.ofArray(longs),
-            longs.size.toLong(),
-            MemorySegment.ofArray(unpacked),
-            unpackedSize.toLong(),
-            bitsPerEntry,
-            precise,
-            bigEndianSource = false,
-        )
-
-        return unpacked
-    }
+    ): ShortArray = ShortBlockDataCodec.unpackShorts(longs, bitsPerEntry, count, precise)
 
     fun unpackShorts(
         longs: LongView,
         bitsPerEntry: Int,
         count: Int,
         precise: Boolean = false,
-    ): ShortArray = when (longs) {
-        is HeapLongArrayTag -> unpackShorts(longs.array, bitsPerEntry, count, precise)
-        is NativeLongArrayTag -> {
-            require(count >= 0) { "count must be non-negative, but was $count" }
-            require(bitsPerEntry in 1..16) { "bitsPerEntry for ShortArray must be in 1..16, but was $bitsPerEntry" }
-
-            val longsCount = longs.size
-            val unpackedSize = if (precise) count else minOf(longsCount * (64 / bitsPerEntry), count)
-            if (unpackedSize <= 0) {
-                ShortArray(0)
-            } else {
-                val unpacked = ShortArray(unpackedSize)
-                TotemBitPackSys.unpackLongsToShorts(
-                    longs.segment.asSlice(MemoryLayouts.INT.byteSize()),
-                    longsCount.toLong(),
-                    MemorySegment.ofArray(unpacked),
-                    unpackedSize.toLong(),
-                    bitsPerEntry,
-                    precise,
-                    bigEndianSource = true,
-                )
-                unpacked
-            }
-        }
-        else -> {
-            val fallbackArray = LongArray(longs.size) { index -> longs[index] }
-            unpackShorts(fallbackArray, bitsPerEntry, count, precise)
-        }
-    }
+    ): ShortArray = ShortBlockDataCodec.unpackShorts(longs, bitsPerEntry, count, precise)
 
 }

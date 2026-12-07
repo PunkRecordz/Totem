@@ -14,6 +14,9 @@ internal object AnvilBatchInflater {
     // sequential windows stay cache-resident; parallel windows are large enough to balance the native pool
     private const val PARALLEL_WINDOW_CHUNKS: Int = 256
     private const val SEQUENTIAL_WINDOW_CHUNKS: Int = 8
+    private const val ONE_MEBIBYTE_BYTES: Long = 1024L * 1024L
+    private const val PARALLEL_ESTIMATE_FLOOR_BYTES: Long = 16L * ONE_MEBIBYTE_BYTES
+    private const val PARALLEL_ESTIMATE_CAP_BYTES: Long = 32L * ONE_MEBIBYTE_BYTES
 
     fun forEach(
         state: AnvilRegionState.ReadOnlyLoaded,
@@ -23,18 +26,20 @@ internal object AnvilBatchInflater {
     ) {
         val regionBuffer = state.pooledBuffer ?: return
         val regionSegment = regionBuffer.segment.asSlice(0L, state.actualFileSize)
-        val windowChunks = if (parallel) PARALLEL_WINDOW_CHUNKS else SEQUENTIAL_WINDOW_CHUNKS
-        val windowStarts = (0 until AnvilSectorTable.CHUNK_COUNT step windowChunks).filter { firstChunk ->
-            sectorTable.hasAnyChunk(firstChunk, windowChunks)
+
+        if (parallel) {
+            forEachPipelined(state, sectorTable, regionSegment, consumer)
+            return
         }
 
-        when (parallel) {
-            true -> forEachPipelined(state, sectorTable, regionSegment, windowStarts, windowChunks, consumer)
-            false -> AnvilInflateWindow(windowChunks).use { window ->
-                for (firstChunk in windowStarts) {
+        AnvilInflateWindow(SEQUENTIAL_WINDOW_CHUNKS).use { window ->
+            var firstChunk = 0
+            while (firstChunk < AnvilSectorTable.CHUNK_COUNT) {
+                if (sectorTable.hasAnyChunk(firstChunk, SEQUENTIAL_WINDOW_CHUNKS)) {
                     window.inflate(regionSegment, firstChunk, parallel = false)
                     dispatchWindow(state, sectorTable, window, consumer)
                 }
+                firstChunk += SEQUENTIAL_WINDOW_CHUNKS
             }
         }
     }
@@ -44,31 +49,52 @@ internal object AnvilBatchInflater {
         state: AnvilRegionState.ReadOnlyLoaded,
         sectorTable: AnvilSectorTable,
         regionSegment: MemorySegment,
-        windowStarts: List<Int>,
-        windowChunks: Int,
         consumer: ChunkSliceConsumer,
     ) {
-        if (windowStarts.isEmpty()) {
+        val windowStarts = IntArray(AnvilSectorTable.CHUNK_COUNT / PARALLEL_WINDOW_CHUNKS)
+        var windowCount = 0
+        var firstChunk = 0
+        while (firstChunk < AnvilSectorTable.CHUNK_COUNT) {
+            if (sectorTable.hasAnyChunk(firstChunk, PARALLEL_WINDOW_CHUNKS)) {
+                windowStarts[windowCount++] = firstChunk
+            }
+            firstChunk += PARALLEL_WINDOW_CHUNKS
+        }
+
+        if (windowCount == 0) {
             return
         }
 
-        val windows = arrayOf(AnvilInflateWindow(windowChunks), AnvilInflateWindow(windowChunks))
+        val firstEstimate = estimateParallelWindowBytes(sectorTable, windowStarts[0])
+        val firstWindow = AnvilInflateWindow(PARALLEL_WINDOW_CHUNKS, firstEstimate)
+        val secondWindow = if (windowCount > 1) {
+            val secondEstimate = maxOf(firstEstimate, estimateParallelWindowBytes(sectorTable, windowStarts[1]))
+            AnvilInflateWindow(PARALLEL_WINDOW_CHUNKS, secondEstimate)
+        } else {
+            null
+        }
         var inFlight: Future<*>? = null
 
         try {
-            windows[0].inflate(regionSegment, windowStarts[0], parallel = true)
+            firstWindow.inflate(regionSegment, windowStarts[0], parallel = true)
 
-            for (windowNumber in windowStarts.indices) {
-                val currentWindow = windows[windowNumber and 1]
-                val nextWindow = windows[(windowNumber + 1) and 1]
+            for (windowNumber in 0 until windowCount) {
+                val currentWindow = if ((windowNumber and 1) == 0 || secondWindow == null) firstWindow else secondWindow
+                val nextWindow = if ((windowNumber and 1) == 0) secondWindow else firstWindow
 
                 inFlight?.let { pendingTask ->
                     AnvilNativeExecutor.awaitCompletion(pendingTask, rethrowFailure = true)
                     inFlight = null
                 }
 
-                inFlight = windowStarts.getOrNull(windowNumber + 1)?.let { nextFirstChunk ->
-                    AnvilNativeExecutor.executor.submit {
+                if (windowNumber + 1 < windowCount && nextWindow != null) {
+                    val nextFirstChunk = windowStarts[windowNumber + 1]
+                    val requiredEstimate = maxOf(
+                        currentWindow.output.capacityBytes,
+                        estimateParallelWindowBytes(sectorTable, nextFirstChunk),
+                    )
+                    nextWindow.ensureMinimumCapacity(requiredEstimate)
+                    inFlight = AnvilNativeExecutor.executor.submit {
                         nextWindow.inflate(regionSegment, nextFirstChunk, parallel = true)
                     }
                 }
@@ -77,8 +103,24 @@ internal object AnvilBatchInflater {
             }
         } finally {
             inFlight?.let { pendingTask -> AnvilNativeExecutor.awaitCompletion(pendingTask, rethrowFailure = false) }
-            windows.forEach { window -> window.close() }
+            firstWindow.close()
+            secondWindow?.close()
         }
+    }
+
+    private fun estimateParallelWindowBytes(
+        sectorTable: AnvilSectorTable,
+        firstChunk: Int,
+    ): Long {
+        val presentChunks = sectorTable.countPresentChunks(firstChunk, PARALLEL_WINDOW_CHUNKS)
+        val sectorBytes = sectorTable.sumSectorBytes(firstChunk, PARALLEL_WINDOW_CHUNKS)
+
+        if (presentChunks >= 64 || sectorBytes > ONE_MEBIBYTE_BYTES) {
+            return maxOf(PARALLEL_ESTIMATE_FLOOR_BYTES, sectorBytes * 6L)
+                .coerceAtMost(PARALLEL_ESTIMATE_CAP_BYTES)
+        }
+
+        return AnvilRegionBufferPool.DEFAULT_BUFFER_BYTES
     }
 
     private fun dispatchWindow(
